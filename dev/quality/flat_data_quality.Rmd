@@ -1,0 +1,615 @@
+---
+title: "Completeness and query table preparation"
+output: html_document
+---
+
+This flat answers two separate data management questions.
+
+- **Form completeness.** Of the forms the study expected at a site and event,
+  how many arrived and how many are complete? One analysed row is one
+  scheduled form instance: a participant's form for one event, and one
+  repeat of that form when repeats exist. Study metadata decides which
+  instances are expected; the submission extract shows what arrived.
+- **Query status.** For each query raised on a record, what is its current
+  provider status, and should a closed query still be shown? One analysed
+  row here is one current query candidate, not one participant.
+
+The RESTORE daily form extract includes repeat instances within a record and
+event, and some rows have no site label. Count each scheduled form instance
+separately and retain unassigned sites as a group. Study rules supply which
+instances are expected and which submissions are complete.
+
+Legacy DataQueries extracts can reuse a query ID across form codes and repeat
+the same status within a form. Use the form code to match legacy statuses.
+For BlueScrum, use the task ID within the authorised study. The caller
+supplies current candidates and saved links separately.
+
+For a DataQueries snapshot, map `ID`, `Form Code` and `S` to `query_id`,
+`form_code` and `status`. Map the configured record identifier from each
+query rule to the candidate key. For BlueScrum, map `bluescrum_task_id` to
+`query_id` and use a study-scoped status snapshot.
+
+## Shared key validation
+
+```{r function-quality_key_table}
+#' Validate and copy the selected data quality keys
+#'
+#' Build the matching keys for one input before a completeness or query join.
+#' Keys are converted to character and copied, so later matching cannot
+#' change the caller's table. A row with a missing key cannot be matched to
+#' another table and is therefore reported as invalid, unless the caller
+#' marked that column optional.
+#'
+#' @param data A data frame with unique column names.
+#' @param keys Names of the identifier columns.
+#' @param argument Name of the input used in error messages.
+#' @param nullable_keys Columns where missing or blank values are allowed and
+#'   represented by NA for matching.
+#' @return A data.table of character keys for exact matching, one row per
+#'   input row. Missing or blank values in a nullable column become
+#'   `NA_character_`, which matches only another missing value. The input is
+#'   not modified.
+#' @filename data_quality
+#' @noRd
+quality_key_table <- function(data, keys, argument,
+                              nullable_keys = character()) {
+  if (!is.data.frame(data) || anyDuplicated(names(data)) > 0L) {
+    stop_quality_error(
+      paste(argument, "must be a data frame with unique column names.")
+    )
+  }
+
+  missing_columns <- setdiff(keys, names(data))
+  if (length(missing_columns) > 0L) {
+    missing_columns <- paste(missing_columns, collapse = ", ")
+    stop_quality_error(paste(argument, "is missing columns:", missing_columns))
+  }
+
+  # Work on the key columns only so the source payload keeps its types.
+  key_data <- as.list(data)[keys]
+  for (column in keys) {
+    values <- key_data[[column]]
+    optional <- column %in% nullable_keys
+    # An all-NA logical column is how R represents a configured-but-empty
+    # optional key, such as an unassigned site. Treat it as missing text.
+    empty_key <- optional && is.logical(values) && all(is.na(values))
+    if (!is.null(dim(values)) ||
+        !(is.character(values) || is.factor(values) ||
+          is.numeric(values) || empty_key) ||
+        (is.numeric(values) && any(is.infinite(values)))) {
+      stop_quality_error(paste(argument, "has an invalid key column", column))
+    }
+
+    # Convert every key to text so both sides of a match use one type. The
+    # conversion does not pad or trim IDs: a numeric 1 becomes "1" and does
+    # not match a stored "001", so the caller must supply one ID form.
+    key_values <- as.character(values)
+    missing_key <- is.na(values) | !nzchar(trimws(key_values))
+    if (any(missing_key) && !optional) {
+      stop_quality_error(paste(argument, "has missing keys in", column))
+    }
+    key_values[missing_key] <- NA_character_
+    key_data[[column]] <- key_values
+  }
+
+  data.table::as.data.table(key_data)
+}
+```
+
+```{r function-stop_quality_error}
+#' Signal invalid data quality inputs
+#'
+#' @param message A description of the invalid input without record values.
+#' @return Signals a `chain_data_quality_error`.
+#' @filename data_quality
+#' @noRd
+stop_quality_error <- function(message) {
+  stop(errorCondition(message, class = "chain_data_quality_error"))
+}
+```
+
+## Form completeness
+
+```{r function-summarise_completeness}
+# Fusen needs the @export text here to keep this internal help page.
+#' Compare expected and observed form instances
+#'
+#' Use this to report completeness for the site and event summary a data
+#' manager checks during monitoring. The expected table comes from approved
+#' study metadata and the observed table from the submission extract. An
+#' expected form with no submission still appears, because removing it would
+#' hide missing work from the denominator.
+#'
+#' @param expected Data frame with one row per candidate form instance.
+#'   Required keys are `site_id`, `record_id`, `event_id` and `form_id`.
+#'   Optional logical `is_expected` is TRUE by default, FALSE for ineligible
+#'   instances and NA when eligibility is unknown.
+#' @param observed Data frame with the same keys and logical `is_complete`.
+#'   Use TRUE for complete, FALSE for known incomplete and NA for unknown
+#'   completion. An empty data frame with these columns means no submissions.
+#' @return A data.table grouped by `site_id`, `event_id` and `form_id` in
+#'   first appearance order. `expected` counts eligible instances, including
+#'   those with no submission. `received` counts eligible instances matched
+#'   to a submission. `complete` and `unknown` count received instances with
+#'   TRUE and NA completion, respectively. `unknown_eligibility` counts
+#'   instances whose eligibility is NA. Empty expected data yield zero rows.
+#' @details If supplied, `repeat_instance` must be present in both inputs.
+#'   Missing or blank repeat instances represent non-repeating forms.
+#'   Missing or blank site IDs match each other and form an NA site group.
+#'   Supply site assignments consistently across the schedule and submissions.
+#'   Submissions outside the expected instances do not contribute to counts.
+#'   Invalid inputs, including duplicate instance keys, raise a
+#'   `chain_data_quality_error`.
+#' @filename data_quality
+summarise_completeness <- function(expected, observed) {
+  # A form instance is identified by the site, participant, event and form,
+  # plus the repeat when the form repeats. Including the repeat keeps two
+  # daily reviews for one admission as two separate expected forms.
+  group_columns <- c("site_id", "event_id", "form_id")
+  instance_columns <- c(group_columns, "record_id")
+  repeat_column <- "repeat_instance"
+  if (repeat_column %in% union(names(expected), names(observed))) {
+    instance_columns <- c(instance_columns, repeat_column)
+  }
+
+  # A site and a repeat may legitimately be missing. They match only each
+  # other, which keeps unassigned forms visible in their own group.
+  nullable_keys <- c("site_id", repeat_column)
+  expected_keys <- quality_key_table(
+    expected, instance_columns, "expected", nullable_keys = nullable_keys
+  )
+  observed_keys <- quality_key_table(
+    observed, instance_columns, "observed", nullable_keys = nullable_keys
+  )
+  # A repeated key would let one submission satisfy two expected forms or
+  # attribute one form to two completion values, so it fails before counting.
+  if (anyDuplicated(expected_keys, by = instance_columns) > 0L ||
+      anyDuplicated(observed_keys, by = instance_columns) > 0L) {
+    stop_quality_error("Duplicate form instance keys in expected or observed.")
+  }
+
+  # A schedule that does not state eligibility expects every instance.
+  is_expected <- rep(TRUE, nrow(expected_keys))
+  if ("is_expected" %in% names(expected)) {
+    is_expected <- expected[["is_expected"]]
+  }
+  is_complete <- observed[["is_complete"]]
+  if (!is.logical(is_expected) || !is.null(dim(is_expected)) ||
+      !is.logical(is_complete) || !is.null(dim(is_complete))) {
+    stop_quality_error("is_expected and is_complete must be logical vectors.")
+  }
+
+  # Match each expected instance to at most one submission by its full key.
+  # `which = TRUE` returns the observed row number, or NA when absent.
+  submission_index <- observed_keys[
+    expected_keys,
+    on = instance_columns,
+    which = TRUE
+  ]
+  # Only eligible instances enter a completeness denominator. Ineligible
+  # and unknown-eligibility instances stay out of `expected` but unknown
+  # eligibility is counted separately so it is not lost from the report.
+  eligible <- is_expected %in% TRUE
+  received <- eligible & !is.na(submission_index)
+  completion <- is_complete[submission_index]
+  count_columns <- c(
+    "expected", "received", "complete", "unknown", "unknown_eligibility"
+  )
+  indicators <- list(
+    eligible, received, received & (completion %in% TRUE),
+    received & is.na(completion), is.na(is_expected)
+  )
+  data.table::set(expected_keys, j = count_columns, value = indicators)
+
+  # Sum the indicators per site, event and form. The grouping order follows
+  # first appearance, so a site keeps the position the schedule gave it.
+  expected_keys[
+    ,
+    list(
+      expected = sum(get("expected")),
+      received = sum(get("received")),
+      complete = sum(get("complete")),
+      unknown = sum(get("unknown")),
+      unknown_eligibility = sum(get("unknown_eligibility"))
+    ),
+    by = group_columns
+  ]
+}
+```
+
+```{r examples-summarise_completeness}
+summarise_forms <- utils::getFromNamespace(
+  "summarise_completeness", "chainDashboard"
+)
+schedule <- data.frame(
+  site_id = "site_a",
+  record_id = "record_1",
+  event_id = "admission",
+  form_id = "daily_review",
+  repeat_instance = c(1L, 2L)
+)
+submissions <- schedule[1L, ]
+submissions$is_complete <- TRUE
+summarise_forms(schedule, submissions)
+```
+
+Two daily reviews are expected for the fictional admission. Only repeat 1
+arrived and it is complete. The single result row therefore shows two
+expected, one received and one complete. Repeat 2 is neither received nor
+complete, which is the missing work the report should expose.
+
+```{r tests-summarise_completeness}
+testthat::test_that("form counts use eligible scheduled instances", {
+  schedule <- data.frame(
+    site_id = c(rep("site_a", 7L), "site_b"),
+    record_id = c(rep("001", 4L), "002", "003", "001", "001"),
+    event_id = "admission",
+    form_id = c(rep("daily_review", 6L), "discharge", "daily_review"),
+    repeat_instance = c("1", "2", "3", "4", "1", "1", NA, "1"),
+    is_expected = c(TRUE, TRUE, TRUE, TRUE, FALSE, NA, TRUE, TRUE)
+  )
+  submissions <- schedule[c(8L, 3L, 6L, 1L, 5L, 2L), ]
+  submissions$is_complete <- c(TRUE, NA, TRUE, TRUE, TRUE, FALSE)
+
+  result <- summarise_completeness(schedule, submissions)
+
+  reference <- data.frame(
+    site_id = c("site_a", "site_a", "site_b"),
+    event_id = "admission",
+    form_id = c("daily_review", "discharge", "daily_review"),
+    expected = c(4L, 1L, 1L),
+    received = c(3L, 0L, 1L),
+    complete = c(1L, 0L, 1L),
+    unknown = c(1L, 0L, 0L),
+    unknown_eligibility = c(1L, 0L, 0L)
+  )
+  testthat::expect_identical(as.data.frame(result), reference)
+})
+
+testthat::test_that("an empty submission snapshot retains the denominator", {
+  schedule <- data.frame(
+    site_id = "site_a", record_id = "001", event_id = "admission",
+    form_id = "screening"
+  )
+  submissions <- schedule[FALSE, ]
+  submissions$is_complete <- logical()
+
+  result <- summarise_completeness(schedule, submissions)
+  testthat::expect_identical(result$expected, 1L)
+  testthat::expect_identical(result$received, 0L)
+  testthat::expect_identical(result$unknown, 0L)
+  testthat::expect_identical(
+    summarise_completeness(schedule[FALSE, ], submissions),
+    result[FALSE]
+  )
+
+  submissions <- schedule
+  submissions$record_id <- 1L
+  submissions$is_complete <- TRUE
+  result <- summarise_completeness(schedule, submissions)
+  testthat::expect_identical(result$received, 0L)
+})
+
+testthat::test_that("unassigned sites retain their scheduled instances", {
+  schedule <- data.frame(
+    site_id = c(NA, "site_a"), record_id = "001", event_id = "admission",
+    form_id = "screening", repeat_instance = NA
+  )
+  submissions <- schedule[1L, ]
+  submissions$site_id <- ""
+  submissions$repeat_instance <- ""
+  submissions$is_complete <- TRUE
+
+  result <- summarise_completeness(schedule, submissions)
+  testthat::expect_identical(result$site_id, c(NA, "site_a"))
+  testthat::expect_identical(result$expected, c(1L, 1L))
+  testthat::expect_identical(result$received, c(1L, 0L))
+  testthat::expect_identical(result$complete, c(1L, 0L))
+})
+
+testthat::test_that("duplicate or unkeyed submissions fail before counting", {
+  schedule <- data.frame(
+    site_id = "site_a", record_id = "001", event_id = "admission",
+    form_id = "screening"
+  )
+  submissions <- schedule
+  submissions$is_complete <- TRUE
+
+  testthat::expect_error(
+    summarise_completeness(schedule, rbind(submissions, submissions)),
+    "Duplicate form instance", class = "chain_data_quality_error"
+  )
+  testthat::expect_error(
+    summarise_completeness(rbind(schedule, schedule), submissions),
+    "Duplicate form instance", class = "chain_data_quality_error"
+  )
+
+  schedule$repeat_instance <- 1L
+  testthat::expect_error(
+    summarise_completeness(schedule, submissions),
+    "observed.*repeat_instance", class = "chain_data_quality_error"
+  )
+
+  submissions$repeat_instance <- 1L
+  submissions$is_complete <- "1"
+  testthat::expect_error(
+    summarise_completeness(schedule, submissions),
+    "is_complete.*logical", class = "chain_data_quality_error"
+  )
+})
+```
+
+## Query rows and provider statuses
+
+```{r function-prepare_query_table}
+#' Attach saved query links and provider statuses
+#'
+#' Use this to build the read-only query table a data manager reviews. One
+#' result row is one current query candidate, such as a form with an open
+#' query on a participant record. The caller supplies the candidates
+#' already limited to authorised records and dates, together with the saved
+#' links and the provider's status snapshot. The result adds the provider
+#' key and one display status per candidate for the table or export.
+#'
+#' @param rows Authorised current query candidates, unique on the candidate
+#'   key. Keep the provider fields and display status in the other inputs.
+#' @param links Saved links, unique on the candidate key, with the provider
+#'   status key for each linked candidate. Use a zero-row table if no links
+#'   exist.
+#' @param statuses Provider snapshot with the provider status key and
+#'   character or factor `status`. NULL means the lookup is unavailable.
+#'   An empty table with the required columns means the lookup succeeded
+#'   with no results.
+#' @param policy Named list. `row_keys` defaults to `"record_id"`.
+#'   Supply additional columns when candidate identity includes a query
+#'   scope, visit or repeat. `status_keys` defaults to `query_id` plus
+#'   `provider` and `form_code` if present in either input. It may include
+#'   other provider scope columns. `exclude_closed` defaults to FALSE.
+#'   `closed_statuses` defaults to `"Closed"` and contains the provider
+#'   labels eligible for exclusion.
+#' @return A new data frame in candidate order with the source columns,
+#'   the linked provider key columns and `status`. Unlinked candidates
+#'   show "Unlinked". Linked candidates show "Unavailable" when lookup failed,
+#'   "Unmatched" when the key is absent and "Unknown" when a matched status
+#'   is missing. If requested, only a matched closed status excludes a row.
+#' @details Repeated provider rows with the same key and status are reduced to
+#'   one match, including when other export columns differ. Conflicting
+#'   statuses for the same provider key raise a `chain_data_quality_error`.
+#'   Invalid keys, duplicate candidate or link keys and invalid policy also
+#'   raise this error. Inputs are read-only.
+#' @export
+#' @filename data_quality
+prepare_query_table <- function(rows, links, statuses, policy) {
+  # The status snapshot decides which provider fields form a query key.
+  # Legacy DataQueries needs the form code because one ID can recur across
+  # forms, while BlueScrum scopes only by task ID.
+  scope_columns <- intersect(
+    c("provider", "form_code"),
+    union(names(links), names(statuses))
+  )
+  defaults <- list(
+    row_keys = "record_id",
+    status_keys = c("query_id", scope_columns),
+    exclude_closed = FALSE,
+    closed_statuses = "Closed"
+  )
+  # Reject an unknown policy option instead of ignoring it, so a misspelt
+  # option cannot silently leave closed queries visible.
+  if (!is.list(policy) || is.data.frame(policy) ||
+      (length(policy) > 0L && is.null(names(policy))) ||
+      anyDuplicated(names(policy)) > 0L ||
+      !all(names(policy) %in% names(defaults))) {
+    stop_quality_error("Supply a named query display policy.")
+  }
+
+  display_policy <- utils::modifyList(defaults, policy, keep.null = TRUE)
+  text_options <- c("row_keys", "status_keys", "closed_statuses")
+  for (option in text_options) {
+    values <- display_policy[[option]]
+    if (!is.character(values) || !is.null(dim(values)) ||
+        length(values) == 0L || anyNA(values) ||
+        any(!nzchar(trimws(values))) || anyDuplicated(values) > 0L) {
+      stop_quality_error(paste("Invalid query display policy option", option))
+    }
+  }
+  row_keys <- display_policy$row_keys
+  status_keys <- display_policy$status_keys
+  exclude_closed <- display_policy$exclude_closed
+  # The default status key must stay in the key so a narrowed policy cannot
+  # match unrelated queries. Query columns and status are reserved because
+  # this function writes them into the result.
+  if (!all(defaults$status_keys %in% status_keys) ||
+      any(c("query_id", "status") %in% row_keys) ||
+      "status" %in% status_keys ||
+      !is.logical(exclude_closed) || length(exclude_closed) != 1L ||
+      !is.null(dim(exclude_closed)) || is.na(exclude_closed)) {
+    stop_quality_error("Invalid query status keys or closed-query policy.")
+  }
+
+  link_columns <- union(row_keys, status_keys)
+  candidate_keys <- quality_key_table(rows, row_keys, "rows")
+  link_keys <- quality_key_table(links, link_columns, "links")
+  result_columns <- c(setdiff(status_keys, row_keys), "status")
+  if (any(result_columns %in% names(rows))) {
+    stop_quality_error("Query rows contain reserved result columns.")
+  }
+  # One candidate must produce one result row. Duplicate keys on either side
+  # would multiply rows or make the link ambiguous, so they fail here.
+  if (anyDuplicated(candidate_keys, by = row_keys) > 0L ||
+      anyDuplicated(link_keys, by = row_keys) > 0L) {
+    stop_quality_error("Duplicate candidate keys in rows or links.")
+  }
+
+  # For each candidate, find its saved link. NA means the candidate has no
+  # link, which is different from a link whose status is not yet known.
+  link_index <- link_keys[candidate_keys, on = row_keys, which = TRUE]
+  linked <- !is.na(link_index)
+  provider_status <- rep(NA_character_, nrow(candidate_keys))
+  display_status <- rep("Unlinked", nrow(candidate_keys))
+
+  if (is.null(statuses)) {
+    # A failed lookup must not look like a successful empty one.
+    display_status[linked] <- "Unavailable"
+  } else {
+    status_data <- quality_key_table(statuses, status_keys, "statuses")
+    values <- statuses[["status"]]
+    missing_values <- is.logical(values) && all(is.na(values))
+    if (is.null(values) || !is.null(dim(values)) ||
+        !(is.character(values) || is.factor(values) || missing_values)) {
+      stop_quality_error("statuses must contain a text status column.")
+    }
+
+    values <- trimws(as.character(values))
+    values[!nzchar(values)] <- NA_character_
+    data.table::set(status_data, j = "status", value = values)
+
+    # Saved exports can repeat a status after attaching study metadata.
+    # Repeated identical statuses collapse to one; differing statuses for
+    # one key would make the displayed answer arbitrary and fail below.
+    status_data <- unique(status_data, by = c(status_keys, "status"))
+    if (anyDuplicated(status_data, by = status_keys) > 0L) {
+      stop_quality_error("Conflicting statuses for a provider query key.")
+    }
+
+    # Look up the provider status for each linked candidate only. Unlinked
+    # candidates keep "Unlinked" even when the snapshot is available.
+    selected_links <- link_keys[link_index]
+    status_index <- status_data[selected_links, on = status_keys, which = TRUE]
+    provider_status <- status_data[["status"]][status_index]
+    display_status[linked] <- provider_status[linked]
+    display_status[linked & is.na(status_index)] <- "Unmatched"
+    display_status[!is.na(status_index) & is.na(provider_status)] <- "Unknown"
+  }
+
+  # Copy the candidates so the caller's table and column types are intact,
+  # then add the provider columns and the display status in candidate order.
+  result <- data.table::copy(as.data.frame(rows))
+  for (column in setdiff(status_keys, row_keys)) {
+    result[[column]] <- link_keys[[column]][link_index]
+  }
+  result$status <- display_status
+  if (exclude_closed) {
+    # Only a matched closed status removes a row. An unavailable or
+    # unmatched query stays visible so it can be investigated.
+    keep <- !provider_status %in% display_policy$closed_statuses
+    result <- result[keep, , drop = FALSE]
+  }
+
+  result
+}
+```
+
+```{r examples-prepare_query_table}
+candidates <- data.frame(record_id = c("record_1", "record_2"))
+saved_links <- data.frame(
+  record_id = "record_1",
+  provider = "data_queries",
+  form_code = "screening",
+  query_id = "007"
+)
+provider_snapshot <- data.frame(
+  provider = "data_queries",
+  form_code = c("screening", "discharge"),
+  query_id = "007",
+  status = c("Open", "Closed")
+)
+display_policy <- list(exclude_closed = TRUE)
+prepare_query_table(candidates, saved_links, provider_snapshot, display_policy)
+```
+
+Record 1 is linked to query 007 on the screening form. The snapshot has two
+rows for ID 007, but only the screening row shares the form code, so record
+1 shows `Open`. Record 2 has no saved link and shows `Unlinked`. Because
+`exclude_closed` is TRUE, a linked query whose matched status is `Closed`
+would be removed; these two rows remain.
+
+```{r tests-prepare_query_table}
+testthat::test_that("scoped joins retain current payload and row order", {
+  candidates <- data.table::data.table(
+    record_id = c("001", "001", "002", "003", "004", "005"),
+    query_scope = c("daily", "discharge", "daily", "daily", "daily", "daily"),
+    value = as.Date("2026-11-01") + 0:5
+  )
+  links <- data.frame(
+    record_id = c("004", "001", "001", "005", "002"),
+    query_scope = c("daily", "discharge", "daily", "daily", "daily"),
+    provider = c("legacy", "legacy", "legacy", "tasks", "legacy"),
+    form_code = c("daily", "discharge", "daily", "daily", "daily"),
+    query_id = c("10", "007", "007", "007", "09")
+  )
+  statuses <- data.frame(
+    provider = c("legacy", "legacy", "legacy", "legacy", "tasks"),
+    form_code = c("daily", "daily", "daily", "discharge", "daily"),
+    query_id = c("007", "007", "10", "007", "007"),
+    status = c("Open", "Open", NA, "Closed", "In progress"),
+    export_row = seq_len(5L)
+  )
+  policy <- list(
+    row_keys = c("record_id", "query_scope"), exclude_closed = TRUE
+  )
+  before <- data.table::copy(candidates)
+
+  result <- prepare_query_table(candidates, links, statuses, policy)
+
+  expected_ids <- c("001", "002", "003", "004", "005")
+  expected_status <- c("Open", "Unmatched", "Unlinked", "Unknown",
+                       "In progress")
+  testthat::expect_identical(result$record_id, expected_ids)
+  testthat::expect_identical(result$status, expected_status)
+  testthat::expect_identical(result$query_id, c("007", "09", NA, "10", "007"))
+  testthat::expect_identical(result$value, before$value[-2L])
+  testthat::expect_identical(candidates, before)
+})
+
+testthat::test_that("empty and unavailable provider snapshots differ", {
+  candidates <- data.frame(record_id = c("a", "b"))
+  links <- data.frame(record_id = "b", query_id = 1L)
+  empty <- data.frame(query_id = character(), status = character())
+  policy <- list(
+    exclude_closed = TRUE, closed_statuses = c("Resolved", "Unavailable")
+  )
+
+  result <- prepare_query_table(candidates, links, NULL, policy)
+  testthat::expect_identical(result$status, c("Unlinked", "Unavailable"))
+
+  result <- prepare_query_table(candidates, links, empty, policy)
+  testthat::expect_identical(result$status, c("Unlinked", "Unmatched"))
+
+  statuses <- data.frame(query_id = "1", status = "Resolved")
+  result <- prepare_query_table(candidates, links, statuses, policy)
+  testthat::expect_identical(result$record_id, "a")
+  result <- prepare_query_table(candidates, links, statuses, list())
+  testthat::expect_identical(result$status, c("Unlinked", "Resolved"))
+
+  empty_candidates <- candidates[FALSE, , drop = FALSE]
+  result <- prepare_query_table(empty_candidates, links, statuses, list())
+  testthat::expect_identical(result$status, character())
+  result <- prepare_query_table(candidates, links[FALSE, ], statuses, list())
+  testthat::expect_identical(result$status, rep("Unlinked", 2L))
+})
+
+testthat::test_that("ambiguous joins cannot expand candidate rows", {
+  candidates <- data.frame(record_id = "a")
+  links <- data.frame(record_id = "a", query_id = "q1")
+  statuses <- data.frame(query_id = "q1", status = c("Open", "Closed"))
+
+  testthat::expect_error(
+    prepare_query_table(candidates, links, statuses, list()),
+    "Conflicting statuses", class = "chain_data_quality_error"
+  )
+  testthat::expect_error(
+    prepare_query_table(candidates, rbind(links, links), statuses, list()),
+    "Duplicate candidate", class = "chain_data_quality_error"
+  )
+  testthat::expect_error(
+    prepare_query_table(rbind(candidates, candidates), links, NULL, list()),
+    "Duplicate candidate", class = "chain_data_quality_error"
+  )
+
+  statuses$form_code <- c("screening", "discharge")
+  testthat::expect_error(
+    prepare_query_table(candidates, links, statuses, list()),
+    "links.*form_code", class = "chain_data_quality_error"
+  )
+})
+```

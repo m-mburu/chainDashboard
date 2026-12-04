@@ -1,0 +1,316 @@
+---
+title: "Legacy rule metadata"
+output: html_document
+---
+
+Prepare the three rule tables returned for one authorised project. The app
+supplies the tables from its repository. The legacy schema identifies the
+process associated with a presentation by rule name. The SNIP snapshot has
+repeated active names. Resolve these names only where a presentation uses
+them and attach the selected processing ID to that presentation.
+
+## What the three tables are
+
+- `process_rules` holds one row per calculation rule: its stable processing
+  ID, its rule name, the calculation type and the dataset it reads.
+- `present_rules` holds one row per placement of a calculation in the
+  dashboard menu: page, subpage, tab and the rule name to display there.
+- `process_details` holds the input and filter settings belonging to a
+  processing rule, such as a date field for a date control.
+
+One processed dashboard page can show the same calculation in more than one
+place, and one calculation name can exist more than once in the project's
+rule history. The result of this function is the subset that is active now,
+with each displayed placement pointing to exactly one processing ID.
+
+## Prepare legacy rules
+
+```{r function-prepare_legacy_rules}
+# Fusen needs the @export text here to keep this internal help page.
+#' Select the active rules and their metadata from legacy tables
+#'
+#' Use this once for the authorised project before compiling a legacy
+#' dashboard. The result keeps only active calculations and the placements
+#' that display them, and gives each placement a `process_rule_id` so a
+#' later rule lookup cannot confuse two calculations with the same name.
+#'
+#' @param rules_data Named list with `process_rules` (`id`, `rule_name`,
+#'   `status`), `present_rules` (`page`, `subpage`, `tab`, `rule_name`) and
+#'   `process_details` (`rule_id`, `rule_type`). Each is a data frame for
+#'   the same authorised project with ordinary vector or list columns.
+#' @return A list of three data.tables in input order. Presentations retain
+#'   the first row for each page, subpage, tab and rule name and gain a
+#'   character `process_rule_id` for the selected processing rule. All
+#'   active process rows are retained by ID. Details retain rows for active
+#'   process IDs and rows with type `global_input`.
+#' @details Legacy active values are missing, blank, `1` and `on`, after
+#'   trimming and case conversion. Supplied `project_id` columns must agree
+#'   across tables. When active rules with the same name have identical
+#'   processing definitions and ordered detail settings, the presentation
+#'   uses the first active ID. Active names without presentations need no
+#'   resolution. Mixed projects, duplicate active IDs, ambiguous displayed
+#'   names and an existing `process_rule_id` column in the supplied
+#'   presentations raise a `chain_metadata_error`.
+#'
+#'   The legacy app silently took the first joined rule for a repeated name.
+#'   This function keeps that choice only when the duplicate calculations and
+#'   their ordered settings are identical, so a difference that would change
+#'   a displayed number is reported instead of hidden.
+#' @export
+#' @filename legacy_rules
+prepare_legacy_rules <- function(rules_data) {
+  # The app fetches project-scoped tables. Validate their shape before
+  # converting them, since matrix columns may expand during conversion.
+  # A matrix column would become several columns and break the later key
+  # comparisons, so it is rejected here rather than discovered downstream.
+  read_table <- function(name, required_columns) {
+    table <- rules_data[[name]]
+    if (!is.data.frame(table)) {
+      stop_metadata_error(name, " must be a data frame.")
+    }
+    check_unique_metadata_ids(names(table), paste0(name, " column names"))
+    missing_columns <- setdiff(required_columns, names(table))
+    if (length(missing_columns) > 0L) {
+      stop_metadata_error(
+        name, " is missing columns: ", paste(missing_columns, collapse = ", "),
+        "."
+      )
+    }
+    has_dimensions <- vapply(
+      table, function(column) !is.null(dim(column)), logical(1)
+    )
+    if (any(has_dimensions)) {
+      stop_metadata_error(name, " must contain one-dimensional columns.")
+    }
+    data.table::as.data.table(table)
+  }
+
+  if (!is.list(rules_data) || is.data.frame(rules_data) ||
+      is.null(names(rules_data))) {
+    stop_metadata_error("rules_data must be a named list of rule tables.")
+  }
+  check_unique_metadata_ids(names(rules_data), "rules_data field names")
+
+  # A placement is identified by its four menu coordinates and the rule
+  # name it displays. Two tabs may show the same rule without being
+  # duplicates, and one tab may show two different rules.
+  presentation_key <- c("page", "subpage", "tab", "rule_name")
+  process <- read_table("process_rules", c("id", "rule_name", "status"))
+  presentations <- read_table("present_rules", presentation_key)
+  details <- read_table("process_details", c("rule_id", "rule_type"))
+  if ("process_rule_id" %in% names(presentations)) {
+    stop_metadata_error("Legacy presentations reserve process_rule_id.")
+  }
+
+  # A rule name is meaningful only within the project that owns its tables.
+  # Mixing projects could pair a displayed name with another project's
+  # calculation, so every supplied project ID must agree.
+  project_ids <- unique(c(
+    as.character(process[["project_id"]]),
+    as.character(presentations[["project_id"]]),
+    as.character(details[["project_id"]])
+  ))
+  check_metadata_ids(project_ids, "legacy rules project_id")
+  if (length(project_ids) > 1L) {
+    stop_metadata_error("Legacy rule tables must belong to the same project.")
+  }
+
+  # Legacy active values are inconsistent across saved projects. Treat a
+  # missing or blank status as active, as the legacy app did, and keep the
+  # recognised "1" and "on" spellings.
+  status <- tolower(trimws(as.character(process[["status"]])))
+  active_rows <- which(is.na(status) | status %in% c("", "1", "on"))
+  active_process <- process[active_rows]
+  active_ids <- as.character(active_process[["id"]])
+  active_names <- active_process[["rule_name"]]
+  check_unique_metadata_ids(active_ids, "active process rule IDs")
+  check_metadata_ids(active_names, "active process rule names")
+
+  # Keep the legacy presentation identity and preserve the first occurrence.
+  # The first row wins because presentation rows appear in configured order.
+  present_rows <- which(presentations[["rule_name"]] %in% active_names)
+  active_presentations <- presentations[present_rows]
+  active_presentations <- unique(active_presentations, by = presentation_key)
+
+  display_names <- active_presentations[["rule_name"]]
+  repeated_names <- unique(active_names[duplicated(active_names)])
+  shared_names <- intersect(repeated_names, display_names)
+  definition_columns <- setdiff(names(active_process), c("id", "status"))
+  detail_columns <- setdiff(names(details), c("id", "rule_id"))
+  detail_ids <- as.character(details[["rule_id"]])
+
+  # A displayed name may use the first ID only when both the calculation
+  # and its ordered input settings agree across the candidate rules. The
+  # order of the detail rows matters, because two date inputs in a different
+  # order would apply the same values to different fields.
+  for (rule_name in shared_names) {
+    candidates <- which(active_names == rule_name)
+    first <- candidates[[1L]]
+    definition <- active_process[first, definition_columns, with = FALSE]
+    first_detail_rows <- which(detail_ids == active_ids[[first]])
+    input_settings <- details[first_detail_rows, detail_columns, with = FALSE]
+
+    for (candidate in candidates[-1L]) {
+      other_definition <- active_process[candidate, definition_columns,
+                                         with = FALSE]
+      candidate_detail_rows <- which(detail_ids == active_ids[[candidate]])
+      other_settings <- details[candidate_detail_rows, detail_columns,
+                                with = FALSE]
+      if (!identical(as.list(definition), as.list(other_definition)) ||
+          !identical(as.list(input_settings), as.list(other_settings))) {
+        stop_metadata_error(
+          "Displayed rule ", rule_name, " has conflicting active process IDs: ",
+          paste(active_ids[candidates], collapse = ", "), "."
+        )
+      }
+    }
+  }
+
+  # `match()` pairs each displayed name with the first active ID of that
+  # name, keeping the presentation order unchanged.
+  display_process_ids <- active_ids[match(display_names, active_names)]
+  data.table::set(
+    active_presentations, j = "process_rule_id", value = display_process_ids
+  )
+
+  # Global inputs belong to the project and need no active process ID.
+  # Dropping them would remove settings that apply across a whole page.
+  detail_rows <- which(
+    detail_ids %in% active_ids |
+      details[["rule_type"]] %in% "global_input"
+  )
+
+  list(
+    process_rules = active_process,
+    present_rules = active_presentations,
+    process_details = details[detail_rows]
+  )
+}
+```
+
+```{r examples-prepare_legacy_rules}
+rules_data <- list(
+  process_rules = data.frame(id = 1L, rule_name = "visits", status = "on"),
+  present_rules = data.frame(
+    page = "Overview", subpage = "", tab = "Visits", rule_name = "visits"
+  ),
+  process_details = data.frame(rule_id = 1L, rule_type = "input")
+)
+prepare_legacy_rules(rules_data)
+```
+
+The fictional `visits` rule is active and displayed once on the Overview
+page. The presentation gains `process_rule_id` of `"1"`, and its detail
+row survives because it belongs to that active rule. A project whose rules
+are all off keeps only detail rows marked `global_input`.
+
+```{r tests-prepare_legacy_rules}
+legacy_rules_fixture <- list(
+  process_rules = data.frame(
+    id = 1:5, rule_name = letters[1:5], status = c(" ON ", NA, "off", "1", "")
+  ),
+  present_rules = data.frame(
+    id = 11:15,
+    page = "Overview",
+    subpage = "",
+    tab = c("Visits", "Visits", "Other", "Other", "Inactive"),
+    rule_name = c("a", "a", "a", "b", "c")
+  ),
+  process_details = data.frame(
+    id = 21:24,
+    rule_id = c(1L, 3L, NA_integer_, 2L),
+    rule_type = c("input", "input", "global_input", "input")
+  )
+)
+
+testthat::test_that("legacy rule preparation preserves its three row orders", {
+  prepared <- prepare_legacy_rules(legacy_rules_fixture)
+  testthat::expect_identical(prepared$process_rules$id, c(1L, 2L, 4L, 5L))
+  testthat::expect_identical(prepared$present_rules$id, c(11L, 13L, 14L))
+  testthat::expect_identical(
+    prepared$present_rules$process_rule_id, c("1", "1", "2")
+  )
+  testthat::expect_identical(prepared$process_details$id, c(21L, 23L, 24L))
+})
+
+testthat::test_that("displayed equivalents use the first ID in input order", {
+  rules_data <- legacy_rules_fixture
+  rules_data$process_rules$rule_name[4L] <- "a"
+  rules_data$process_rules <- rules_data$process_rules[c(4L, 1:3, 5L), ]
+  detail <- data.frame(id = 25L, rule_id = 4L, rule_type = "input")
+  rules_data$process_details <- rbind(rules_data$process_details, detail)
+
+  prepared <- prepare_legacy_rules(rules_data)
+
+  testthat::expect_identical(prepared$process_rules$id, c(4L, 1L, 2L, 5L))
+  testthat::expect_identical(
+    prepared$present_rules$process_rule_id, c("4", "4", "2")
+  )
+  testthat::expect_identical(prepared$process_details$id, c(21L, 23L, 24L, 25L))
+})
+
+testthat::test_that("unused repeated names retain their distinct process IDs", {
+  rules_data <- legacy_rules_fixture
+  rules_data$process_rules$rule_name[4:5] <- "internal"
+  rules_data$process_rules$dataset <- c("a", "b", "c", "d", "e")
+
+  prepared <- prepare_legacy_rules(rules_data)
+
+  testthat::expect_identical(prepared$process_rules$id, c(1L, 2L, 4L, 5L))
+  testthat::expect_identical(
+    prepared$present_rules$process_rule_id, c("1", "1", "2")
+  )
+})
+
+testthat::test_that("display rejects conflicting definitions or inputs", {
+  rules_data <- legacy_rules_fixture
+  rules_data$process_rules$rule_name[2L] <- "a"
+  rules_data$process_rules$dataset <- letters[1:5]
+  testthat::expect_error(
+    prepare_legacy_rules(rules_data),
+    "Displayed rule a.*conflicting active process IDs: 1, 2",
+    class = "chain_metadata_error"
+  )
+
+  rules_data$process_rules$dataset[2L] <- "a"
+  rules_data$process_details$rule_type[4L] <- "filter"
+  testthat::expect_error(
+    prepare_legacy_rules(rules_data),
+    "Displayed rule a.*conflicting active process IDs: 1, 2",
+    class = "chain_metadata_error"
+  )
+})
+
+testthat::test_that("reused active IDs are invalid", {
+  rules_data <- legacy_rules_fixture
+  rules_data$process_rules$id[2L] <- 1L
+  testthat::expect_error(
+    prepare_legacy_rules(rules_data),
+    "active process rule IDs.*duplicate ID: 1",
+    class = "chain_metadata_error"
+  )
+})
+
+testthat::test_that("legacy rule tables reject mixed project scope", {
+  rules_data <- legacy_rules_fixture
+  rules_data$process_rules$project_id <- 1L
+  rules_data$present_rules$project_id <- 2L
+
+  testthat::expect_error(
+    prepare_legacy_rules(rules_data), "same project",
+    class = "chain_metadata_error"
+  )
+})
+
+testthat::test_that("no active rules retains only global input details", {
+  rules_data <- legacy_rules_fixture
+  rules_data$process_rules$status <- "off"
+  prepared <- prepare_legacy_rules(rules_data)
+  testthat::expect_equal(nrow(prepared$process_rules), 0L)
+  testthat::expect_equal(nrow(prepared$present_rules), 0L)
+  testthat::expect_identical(
+    prepared$present_rules$process_rule_id, character()
+  )
+  testthat::expect_identical(prepared$process_details$id, 23L)
+})
+```

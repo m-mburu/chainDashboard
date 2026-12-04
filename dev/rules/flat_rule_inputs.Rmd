@@ -1,0 +1,173 @@
+---
+title: "Date filters for dashboard rules"
+output: html_document
+---
+
+A dashboard date filter applies to the rules that declare a date field. For
+each such rule, `filter_rule_dates()` keeps the records whose date falls on
+or between the two selected dates. The Shiny app resolves its date control
+into an inclusive filter snapshot before calling the rule evaluator, so this
+function receives two ordinary Dates rather than a widget value.
+
+One input row is one record of the rule's dataset, such as one participant
+or one visit. The function selects rows and never edits them: the same
+columns, classes and order come back, which lets a later summary or export
+tie each retained record to its original source row. `NULL` bounds mean the
+user has not restricted dates, so every row is kept. A valid period that
+matches nothing returns zero rows, which a card shows as an empty result
+rather than an error.
+
+## Filter dates for a rule
+
+```{r function-filter_rule_dates}
+# Fusen needs the @export text here to keep this internal help page.
+#' Retain rule inputs within inclusive study dates
+#'
+#' Use this to apply the dashboard date selection to one rule's records. The
+#' rule evaluator calls it only when the rule declares a `date_field` and the
+#' filter snapshot contains a date range. Both endpoints belong to the
+#' selection: a record dated on the start or end date is kept.
+#'
+#' @param data Data frame with unique column names. One row is one record of
+#'   the rule's dataset; the function does not change any value.
+#' @param date_field One name of a Date, ISO date string or POSIXt column.
+#' @param date_range Two ordered, finite Dates, or NULL to keep all rows.
+#' @param study_time_zone IANA time zone for a POSIXt column. The caller
+#'   supplies it when comparing timestamp data with calendar dates. A Date
+#'   or ISO date column ignores it.
+#' @return The selected rows with their columns, class and input order.
+#'   Missing dates are excluded when filtering. With `date_range = NULL` the
+#'   result is a copy of every row, including rows with a missing date. A
+#'   period with no matching dates returns the same columns with zero rows.
+#' @details Invalid date bounds raise a `chain_filter_error`. A missing
+#'   field, invalid source date or missing time zone raises a
+#'   `chain_rule_error`. Character dates must use `YYYY-MM-DD` exactly;
+#'   trailing text is rejected rather than silently ignored.
+#' @filename rule_inputs
+filter_rule_dates <- function(data,
+                              date_field,
+                              date_range,
+                              study_time_zone = NULL) {
+  # Keep invalid rule data distinct from an invalid user selection: the app
+  # can ask the user to change a filter, but must report a data problem.
+  stop_date_rule <- function(message) {
+    stop(errorCondition(message, class = "chain_rule_error"))
+  }
+
+  if (!is.data.frame(data) || anyDuplicated(names(data)) > 0L) {
+    stop_date_rule("Rule data must be a data frame with unique column names.")
+  }
+  if (!is.character(date_field) || length(date_field) != 1L ||
+      !is.null(dim(date_field)) || is.na(date_field) ||
+      !nzchar(date_field) || !date_field %in% names(data)) {
+    stop_date_rule("The configured date field must identify one data column.")
+  }
+  # Reuse the filter contract so an invalid selection fails here with the
+  # same class and message the rest of the dashboard reports.
+  bounds <- normalise_dashboard_filters(date_range = date_range)$date_range
+  if (is.null(bounds)) {
+    # No date filter: return every row so an unrelated filter still sees the
+    # full authorised dataset, and missing dates stay available to it.
+    selected_rows <- seq_len(nrow(data))
+    return(data[selected_rows, , drop = FALSE])
+  }
+
+  values <- data[[date_field]]
+  if (is.null(dim(values)) && inherits(values, "Date")) {
+    dates <- values
+  } else if (is.null(dim(values)) && inherits(values, "POSIXt")) {
+    # A timestamp needs the study's local calendar. A UTC instant late in
+    # the evening can fall on the next local date, so the zone changes
+    # which reporting date the record belongs to.
+    available_zones <- c("UTC", OlsonNames())
+    if (!is.character(study_time_zone) || length(study_time_zone) != 1L ||
+        !study_time_zone %in% available_zones) {
+      stop_date_rule("Timestamp filtering requires the study's IANA time zone.")
+    }
+    dates <- as.Date(as.POSIXct(values), tz = study_time_zone)
+  } else if (is.null(dim(values)) && is.character(values)) {
+    dates <- as.Date(values, format = "%Y-%m-%d")
+    # A round trip catches strings whose leading characters parse as a date.
+    # Without this check, "2026-11-03 trailing text" would pass as 3 November.
+    canonical <- format(dates, "%Y-%m-%d")
+    valid <- is.na(values) | (!is.na(dates) & canonical == values)
+    if (any(!valid)) {
+      stop_date_rule("The date field must use valid YYYY-MM-DD values.")
+    }
+  } else {
+    stop_date_rule("Use Dates, ISO dates or timestamps in the date field.")
+  }
+
+  if (any(!is.na(dates) & !is.finite(dates))) {
+    stop_date_rule("Use finite dates or missing values in the date field.")
+  }
+
+  # Both comparisons are inclusive, matching the two calendar dates the
+  # user sees. A missing date cannot be placed in the period, so it is not
+  # counted as inside it.
+  selected_rows <- which(
+    !is.na(dates) & dates >= bounds[1L] & dates <= bounds[2L]
+  )
+  data[selected_rows, , drop = FALSE]
+}
+```
+
+```{r examples-filter_rule_dates}
+filter_dates <- utils::getFromNamespace("filter_rule_dates", "chainDashboard")
+visits <- data.frame(
+  record_id = c("a", "b", "c"),
+  visit_date = as.Date(c("2026-11-04", "2026-11-03", "2026-11-06"))
+)
+bounds <- as.Date(c("2026-11-03", "2026-11-04"))
+filter_dates(visits, "visit_date", bounds)
+```
+
+Records `a` on 4 November and `b` on 3 November are kept, because each date
+is one of the two boundary dates. Record `c` on 6 November is later than the
+end date and is removed. The retained rows keep their original order.
+
+```{r tests-filter_rule_dates}
+testthat::test_that("inclusive dates preserve rows and column types", {
+  visits <- data.table::data.table(
+    record_id = c("a", "b", "c", "d"),
+    visit_date = c("2026-11-04", NA, "2026-11-02", "2026-11-03"),
+    selected_rows = 0L
+  )
+  bounds <- as.Date(c("2026-11-03", "2026-11-04"))
+  selected <- filter_rule_dates(visits, "visit_date", bounds)
+  testthat::expect_identical(selected$record_id, c("a", "d"))
+  testthat::expect_identical(selected$visit_date, visits$visit_date[c(1L, 4L)])
+  testthat::expect_identical(
+    filter_rule_dates(visits, "visit_date", NULL), visits
+  )
+  empty <- filter_rule_dates(visits[0L], "visit_date", bounds)
+  testthat::expect_equal(nrow(empty), 0L)
+})
+
+testthat::test_that("timestamps are interpreted in the study's time zone", {
+  visits <- data.frame(
+    record_id = c("before", "first"),
+    visit_time = as.POSIXct(
+      c("2026-11-01 20:59:59", "2026-11-01 21:00:00"), tz = "UTC"
+    )
+  )
+  bounds <- as.Date(rep("2026-11-02", 2L))
+  selected <- filter_rule_dates(visits, "visit_time", bounds, "Africa/Nairobi")
+  testthat::expect_identical(selected$record_id, "first")
+  testthat::expect_error(
+    filter_rule_dates(visits, "visit_time", bounds),
+    "time zone",
+    class = "chain_rule_error"
+  )
+})
+
+testthat::test_that("malformed source dates raise a rule error", {
+  visits <- data.frame(visit_date = "2026-11-03 trailing text")
+  bounds <- as.Date(c("2026-11-01", "2026-11-30"))
+  testthat::expect_error(
+    filter_rule_dates(visits, "visit_date", bounds),
+    "YYYY-MM-DD",
+    class = "chain_rule_error"
+  )
+})
+```

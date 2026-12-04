@@ -1,0 +1,1787 @@
+---
+title: "Dashboard and event metadata"
+output: html_document
+---
+
+Compile metadata for one authorised project before using it to evaluate rules
+or prepare a visit schedule. The input order determines the order of views,
+components and events. Stable IDs come from the metadata.
+
+Two compiled products come from this flat.
+
+- **The dashboard specification.** Views, their components and the rules the
+  components display, all named by stable IDs and checked against each other.
+- **The event schedule.** Each study event and the source fields that supply
+  its date, so a visit worklist can later place an observation on the right
+  expected visit.
+
+The caller supplies configuration, not participant data. A component ID is
+what the app and browser use to address one card, and a rule ID is what the
+evaluator looks up. Keeping those IDs stable and unique is the main job of
+these functions, because a duplicate would make two cards share one result.
+
+## Shared helpers
+
+```{r function-stop_metadata_error}
+#' Signal an invalid dashboard or event configuration
+#'
+#' Use this from any metadata check so the app can report a configuration
+#' problem as one condition class. The message must name the metadata path
+#' and never include participant values.
+#'
+#' @param ... Message fragments identifying the problem for maintainers.
+#' @return Signals a `chain_metadata_error` condition.
+#' @noRd
+#' @filename dashboard_spec
+stop_metadata_error <- function(...) {
+  condition <- errorCondition(paste0(...), class = "chain_metadata_error")
+  stop(condition)
+}
+```
+
+```{r function-check_metadata_ids}
+#' Check character metadata values
+#'
+#' Use this before a metadata value is used as an ID or a display name. The
+#' caller supplies the value and the metadata path for the error. Missing,
+#' blank, non-character or wrongly sized values all fail with the same class,
+#' so the app never indexes a collection with an unusable name.
+#'
+#' @param ids Character vector of IDs or other non-blank metadata values.
+#' @param field Metadata path used in the error.
+#' @param size Required length, or NULL for any length.
+#' @return Invisibly returns NULL. Invalid values raise an error.
+#' @noRd
+#' @filename dashboard_spec
+check_metadata_ids <- function(ids, field, size = NULL) {
+  if (!is.character(ids) || !is.null(dim(ids)) || anyNA(ids) ||
+    !all(nzchar(trimws(ids))) ||
+    (!is.null(size) && length(ids) != size)) {
+    expected <- if (is.null(size)) {
+      "non-blank character values"
+    } else {
+      "one non-blank character value"
+    }
+    stop_metadata_error(field, " must contain ", expected, ".")
+  }
+
+  invisible(NULL)
+}
+```
+
+```{r function-check_unique_metadata_ids}
+#' Check that IDs within one collection are unique
+#'
+#' Use this on the IDs inside a view list, rule list or component list. Two
+#' records with the same ID would overwrite each other when the collection is
+#' indexed by name, so the first duplicate is reported with its value.
+#'
+#' @param ids Character vector of IDs, or NULL for an empty collection.
+#' @param field Metadata path used in the error.
+#' @return Invisibly returns NULL. Invalid or duplicate IDs raise an error.
+#' @noRd
+#' @filename dashboard_spec
+check_unique_metadata_ids <- function(ids, field) {
+  if (!is.null(ids)) {
+    check_metadata_ids(ids, field)
+    first_duplicate <- anyDuplicated(ids)
+    if (first_duplicate > 0L) {
+      stop_metadata_error(
+        field, " has a duplicate ID: ", ids[[first_duplicate]], "."
+      )
+    }
+  }
+
+  invisible(NULL)
+}
+```
+
+```{r function-check_metadata_reference}
+#' Check that an optional reference resolves within its local collection
+#'
+#' Use this on an optional reference such as a component's rule ID or a
+#' view's export component. `NULL` means no reference was configured and
+#' passes. A supplied reference must use IDs from the collection the caller
+#' names, which keeps a view from pointing at another project's rule.
+#'
+#' @param ids Character reference IDs, or NULL when no reference is configured.
+#' @param allowed_ids IDs in the target collection.
+#' @param field Metadata path used in the error.
+#' @param size Required length of a supplied reference, or NULL for any length.
+#' @return Invisibly returns NULL. Invalid or unresolved IDs raise an error.
+#' @noRd
+#' @filename dashboard_spec
+check_metadata_reference <- function(ids, allowed_ids, field, size = 1L) {
+  if (!is.null(ids)) {
+    check_metadata_ids(ids, field, size)
+    unknown_ids <- setdiff(ids, allowed_ids)
+    if (length(unknown_ids) > 0L) {
+      stop_metadata_error(
+        field, " refers to unknown IDs: ",
+        paste(unknown_ids, collapse = ", "), "."
+      )
+    }
+  }
+
+  invisible(NULL)
+}
+```
+
+## compile_dashboard
+
+```{r function-compile_dashboard}
+utils::globalVariables(c(
+  ".", ":=", "action", "constructor", "field_name", "page", "subpage",
+  "tab", "var_name"
+))
+
+#' Compile dashboard metadata into a validated specification
+#'
+#' Use this once per project and view build, before any rule is evaluated or
+#' any card is laid out. The caller supplies the configured title, views,
+#' components and rules. The result is the single compiled specification the
+#' rest of the app addresses by stable ID.
+#'
+#' @param metadata Named list containing `title`, `views`, and `rules`, with
+#'   optional `project_id`. Each view has an `id`, `title`, and a list of
+#'   `components`. Each component has an `id`, `type`, and `title`. Each rule
+#'   has an `id` and `type`. IDs are non-blank character strings.
+#'   Optional references are a view's `csv_component`, a component's
+#'   `rule_id` or `view_id`, and a rule's character vector of `event_ids`.
+#'   Supply `event_definitions` and `source_mappings` together when configuring
+#'   study events. Their columns follow [validate_study_events()].
+#' @return A list with `project_id`, `title`, `views`, `rules`, `components`,
+#'   `events`, and `source_lookup`. Views, rules, and components are named by
+#'   their IDs in input order. Events and the lookup are data.tables, or
+#'   `NULL` when event tables are omitted.
+#' @details Raises a `chain_metadata_error` for malformed metadata, duplicate
+#'   IDs within a collection, unknown references, or cross-project scope.
+#'   Components have distinct IDs across views. An explicit project ID on a
+#'   record or event table must match the top-level project ID. Records
+#'   without an explicit project ID inherit the dashboard's scope.
+#'
+#'   A component's `type` must name a renderer the app can draw. The supported
+#'   types are `table`, `sites`, `queries`, `plot`, `trend`, `stat` and
+#'   `notice`. Any other type raises `chain_metadata_error` with the component
+#'   path, so an unsupported renderer fails at compilation rather than in a
+#'   live view.
+#'
+#'   A component's `rule_id` may appear in more than one view, but each
+#'   component ID must be unique across all views. That is why a component
+#'   that follows a reader between views needs its own ID per view, while the
+#'   rule ID stays shared.
+#' @export
+#' @filename dashboard_spec
+compile_dashboard <- function(metadata) {
+  # The renderer contract. A component type outside this list has no reviewed
+  # renderer in the app, so it is rejected at compilation rather than reaching
+  # a live view and failing when a reader opens the card.
+  supported_component_types <- c(
+    "table", "sites", "queries", "plot", "trend", "stat", "notice"
+  )
+  # Require unique field names so each metadata reference has one value.
+  check_metadata_record <- function(record, field) {
+    if (!is.list(record) || is.data.frame(record) || is.null(names(record))) {
+      stop_metadata_error(field, " must be a named list.")
+    }
+
+    check_unique_metadata_ids(names(record), paste0(field, " field names"))
+    invisible(NULL)
+  }
+
+  # Index collections by their configured IDs while preserving input order.
+  index_metadata_records <- function(records, field, project_id) {
+    # Confirm project scope before adding an ID to the index.
+    metadata_record_id <- function(position, records, field, project_id) {
+      record <- records[[position]]
+      path <- paste0(field, "[[", position, "]]")
+      check_metadata_record(record, path)
+      id <- record[["id"]]
+      check_metadata_ids(id, paste0(path, "$id"), size = 1L)
+
+      # A record naming another project would mix scope in one dashboard,
+      # so an explicit project ID must match the top-level project.
+      record_project <- record[["project_id"]]
+      if (!is.null(record_project)) {
+        check_metadata_ids(
+          record_project, paste0(path, "$project_id"), size = 1L
+        )
+        if (is.null(project_id) || record_project != project_id) {
+          stop_metadata_error(
+            path, "$project_id must match metadata$project_id (",
+            if (is.null(project_id)) "unspecified" else project_id, ")."
+          )
+        }
+      }
+
+      id
+    }
+
+    if (!is.list(records) || is.data.frame(records)) {
+      stop_metadata_error(field, " must be a list of metadata records.")
+    }
+
+    # Positions identify malformed records before their stable IDs are known.
+    ids <- vapply(
+      seq_along(records),
+      metadata_record_id,
+      FUN.VALUE = character(1),
+      records = records,
+      field = field,
+      project_id = project_id
+    )
+    check_unique_metadata_ids(ids, field)
+    names(records) <- ids
+    records
+  }
+
+  # Return each view with a component index for layout and downloads.
+  compile_dashboard_view <- function(view, rule_ids, project_id) {
+    view_id <- view[["id"]]
+    view_path <- paste0("views$", view_id)
+    check_metadata_ids(view[["title"]], paste0(view_path, "$title"), size = 1L)
+    components <- index_metadata_records(
+      view[["components"]],
+      paste0(view_path, "$components"),
+      project_id
+    )
+
+    # A download selects a component in this view. Components in different
+    # views can call the same rule using their own component IDs.
+    check_metadata_reference(
+      view[["csv_component"]], names(components),
+      paste0(view_path, "$csv_component")
+    )
+
+    for (component_id in names(components)) {
+      component <- components[[component_id]]
+      component_path <- paste0(view_path, "$components$", component_id)
+      check_metadata_ids(
+        component[["type"]], paste0(component_path, "$type"), size = 1L
+      )
+      check_metadata_ids(
+        component[["title"]], paste0(component_path, "$title"), size = 1L
+      )
+      component_type <- component[["type"]]
+      if (!component_type %in% supported_component_types) {
+        stop_metadata_error(
+          paste0(
+            component_path, "$type names an unsupported renderer: ",
+            paste(component_type, collapse = ", "), ". Supported renderers: ",
+            paste(supported_component_types, collapse = ", "), "."
+          )
+        )
+      }
+      check_metadata_reference(
+        component[["rule_id"]], rule_ids, paste0(component_path, "$rule_id")
+      )
+      # A linked view must resolve within this compiled view, so a reference
+      # cannot silently point at a view that was never configured.
+      check_metadata_reference(
+        component[["view_id"]], view_id, paste0(component_path, "$view_id")
+      )
+    }
+
+    view[["components"]] <- components
+    view
+  }
+
+  check_metadata_record(metadata, "metadata")
+  title <- metadata[["title"]]
+  project_id <- metadata[["project_id"]]
+  check_metadata_ids(title, "metadata$title", size = 1L)
+  if (!is.null(project_id)) {
+    check_metadata_ids(project_id, "metadata$project_id", size = 1L)
+  }
+
+  views <- index_metadata_records(metadata[["views"]], "views", project_id)
+  rules <- index_metadata_records(metadata[["rules"]], "rules", project_id)
+  # Callers and the evaluator address a rule by its stable ID. Make that
+  # identity explicit even when the supplied record omitted it.
+  rules <- Map(function(rule, rule_id) {
+    rule[["id"]] <- rule_id
+    rule
+  }, rules, names(rules))
+  # An empty view list would compile to a dashboard with nothing to show.
+  if (length(views) == 0L) {
+    stop_metadata_error("metadata$views must contain at least one view.")
+  }
+
+  event_definitions <- metadata[["event_definitions"]]
+  source_mappings <- metadata[["source_mappings"]]
+  # Definitions without mappings cannot resolve a source field, and
+  # mappings without definitions have no target event.
+  if (xor(is.null(event_definitions), is.null(source_mappings))) {
+    stop_metadata_error(
+      "event_definitions and source_mappings must be supplied together."
+    )
+  }
+
+  event_spec <- list(events = NULL, source_lookup = NULL)
+  if (!is.null(event_definitions)) {
+    event_spec <- validate_study_events(event_definitions, source_mappings)
+    event_projects <- unique(c(
+      event_spec$events[["project_id"]],
+      event_spec$source_lookup[["project_id"]]
+    ))
+    if (length(event_projects) > 0L &&
+        (is.null(project_id) || any(event_projects != project_id))) {
+      stop_metadata_error(
+        "Event metadata project_id must match metadata$project_id (",
+        if (is.null(project_id)) "unspecified" else project_id, ")."
+      )
+    }
+  }
+
+  # A rule may restrict itself to configured events. Resolve those IDs after
+  # the event tables are validated so an unknown ID is caught here.
+  rule_ids <- names(rules)
+  for (rule_id in rule_ids) {
+    rule <- rules[[rule_id]]
+    rule_path <- paste0("rules$", rule_id)
+    check_metadata_ids(rule[["type"]], paste0(rule_path, "$type"), size = 1L)
+    check_metadata_reference(
+      rule[["event_ids"]],
+      event_spec$events[["event_id"]],
+      paste0(rule_path, "$event_ids"),
+      size = NULL
+    )
+  }
+
+  # compile_dashboard_view() checks component references and names them by ID.
+
+  compiled_views <- lapply(
+    views,
+    compile_dashboard_view,
+    rule_ids = rule_ids,
+    project_id = project_id
+  )
+
+  # Layout and download code look up components by their own stable IDs.
+  # Prefixing these IDs with view names would hide duplicates across views.
+  component_lists <- lapply(compiled_views, "[[", "components")
+  components <- do.call(c, unname(component_lists))
+  check_unique_metadata_ids(names(components), "components across views")
+
+  list(
+    project_id = project_id,
+    title = title,
+    views = compiled_views,
+    rules = rules,
+    components = components,
+    events = event_spec$events,
+    source_lookup = event_spec$source_lookup
+  )
+}
+```
+
+```{r examples-compile_dashboard}
+follow_up <- list(
+  id = "visit_table",
+  type = "table",
+  title = "Follow-up visits",
+  rule_id = "follow_up"
+)
+follow_up_view <- list(
+  id = "visits",
+  title = "Study visits",
+  csv_component = "visit_table",
+  components = list(follow_up)
+)
+follow_up_rule <- list(id = "follow_up", type = "rows")
+
+metadata <- list(
+  project_id = "demo_study",
+  title = "Study dashboard",
+  views = list(follow_up_view),
+  rules = list(follow_up_rule)
+)
+spec <- compile_dashboard(metadata)
+spec$components$visit_table
+```
+
+The compiled component keeps its configured `id`, `type` and `title` and
+gains nothing else. Its `rule_id` remains `follow_up`, which the evaluator
+uses to look up the rule. The view is named `visits` in `spec$views`, and
+the component list is available directly under `spec$components` because
+component IDs are unique across the project.
+
+```{r tests-compile_dashboard}
+follow_up_component <- list(
+  id = "visits",
+  type = "table",
+  title = "Visits",
+  rule_id = "follow_up"
+)
+totals_component <- list(id = "enrolled", type = "stat", title = "Enrolled")
+
+metadata_fixture <- list(
+  project_id = "study_a",
+  title = "Study dashboard",
+  views = list(
+    list(
+      id = "follow_up",
+      title = "Study visits",
+      csv_component = "visits",
+      components = list(follow_up_component, totals_component)
+    ),
+    list(id = "overview", title = "Overview", components = list())
+  ),
+  rules = list(
+    list(id = "follow_up", type = "rows", event_ids = "day_21"),
+    list(id = "screening", type = "totals")
+  ),
+  event_definitions = data.frame(
+    event_id = c("day_21", "enrolment"),
+    project_id = "study_a"
+  ),
+  source_mappings = data.frame(
+    source_system = "demo",
+    arm = "main",
+    source_event = "follow_up_1",
+    instrument = "visit",
+    event_id = "day_21"
+  )
+)
+
+testthat::test_that("compiled IDs preserve configuration order and references",
+                    {
+  spec <- compile_dashboard(metadata_fixture)
+
+  testthat::expect_identical(spec$project_id, "study_a")
+  testthat::expect_identical(names(spec$views), c("follow_up", "overview"))
+  testthat::expect_identical(names(spec$rules), c("follow_up", "screening"))
+  testthat::expect_identical(names(spec$components), c("visits", "enrolled"))
+  testthat::expect_identical(spec$views$follow_up$components, spec$components)
+  testthat::expect_identical(spec$views$follow_up$csv_component, "visits")
+  testthat::expect_identical(spec$components$visits$rule_id, "follow_up")
+  testthat::expect_identical(
+    unname(vapply(spec$rules, `[[`, character(1), "id")),
+    c("follow_up", "screening")
+  )
+  testthat::expect_identical(spec$events$event_id, c("day_21", "enrolment"))
+  testthat::expect_identical(spec$source_lookup$event_id, "day_21")
+})
+
+testthat::test_that("duplicate IDs fail within each metadata collection", {
+  invalid <- metadata_fixture
+  invalid$views <- c(invalid$views, invalid$views[1L])
+  testthat::expect_error(
+    compile_dashboard(invalid),
+    "duplicate.*follow_up",
+    class = "chain_metadata_error"
+  )
+
+  invalid <- metadata_fixture
+  invalid$rules <- c(invalid$rules, invalid$rules[1L])
+  testthat::expect_error(compile_dashboard(invalid), "duplicate.*follow_up")
+
+  invalid <- metadata_fixture
+  invalid$views[[2L]]$components <- list(follow_up_component)
+  testthat::expect_error(compile_dashboard(invalid), "duplicate.*visits")
+})
+
+testthat::test_that("unsupported component renderers fail at compilation", {
+  invalid <- metadata_fixture
+  invalid$views[[1L]]$components[[1L]]$type <- "hologram"
+  testthat::expect_error(
+    compile_dashboard(invalid),
+    "unsupported renderer.*hologram",
+    class = "chain_metadata_error"
+  )
+
+  # A valid renderer still compiles, so the check does not reject known types.
+  valid <- compile_dashboard(metadata_fixture)
+  testthat::expect_identical(
+    valid$components$visits$type, "table"
+  )
+})
+
+testthat::test_that("project-scoped records and references stay in scope", {
+  invalid <- metadata_fixture
+  invalid$rules[[1L]]$project_id <- "study_b"
+  testthat::expect_error(compile_dashboard(invalid), "project_id.*study_a")
+
+  invalid <- metadata_fixture
+  invalid$event_definitions$project_id <- "study_b"
+  testthat::expect_error(compile_dashboard(invalid), "project_id.*study_a")
+
+  invalid <- metadata_fixture
+  invalid$views[[1L]]$components[[1L]]$rule_id <- "external_rule"
+  testthat::expect_error(compile_dashboard(invalid), "rule_id.*external_rule")
+
+  invalid <- metadata_fixture
+  invalid$rules[[1L]]$event_ids <- "external_event"
+  testthat::expect_error(
+    compile_dashboard(invalid),
+    "event_ids.*external_event"
+  )
+
+  invalid <- metadata_fixture
+  invalid$views[[1L]]$components <- invalid$views[[1L]]$components[2L]
+  invalid$views[[2L]]$components <- list(follow_up_component)
+  testthat::expect_error(compile_dashboard(invalid), "csv_component.*visits")
+})
+
+testthat::test_that("the prototype shape works without optional event tables", {
+  metadata <- metadata_fixture
+  metadata$project_id <- NULL
+  metadata$event_definitions <- NULL
+  metadata$source_mappings <- NULL
+  metadata$rules[[1L]]$event_ids <- NULL
+  spec <- compile_dashboard(metadata)
+
+  testthat::expect_identical(spec$title, "Study dashboard")
+  testthat::expect_null(spec$events)
+  testthat::expect_null(spec$source_lookup)
+
+  metadata$event_definitions <- metadata_fixture$event_definitions
+  testthat::expect_error(compile_dashboard(metadata), "supplied together")
+})
+
+testthat::test_that("empty component and rule collections remain lists", {
+  metadata <- metadata_fixture
+  metadata$views[[1L]]$components <- list()
+  metadata$views[[1L]]$csv_component <- NULL
+  metadata$rules <- list()
+  spec <- compile_dashboard(metadata)
+
+  testthat::expect_identical(names(spec$views), c("follow_up", "overview"))
+  testthat::expect_identical(spec$components, list())
+  testthat::expect_type(spec$rules, "list")
+  testthat::expect_length(spec$rules, 0L)
+})
+```
+
+## validate_study_events
+
+```{r function-validate_study_events}
+# Fusen needs the @export text here to keep this internal help page.
+#' Validate one study's event definitions and source mappings
+#'
+#' Use this before a visit worklist or an event filter is built. The caller
+#' supplies the study's event list and the mapping from each source field to
+#' one event. The result is the validated schedule and a lookup from source
+#' fields to canonical event IDs.
+#'
+#' @param event_definitions Data frame with a unique character `event_id` per
+#'   row. For scheduled events, supply a character `anchor` naming the date
+#'   source and numeric `target_offset_days`, `window_start_days`, and
+#'   `window_end_days`. All three offsets are whole days relative to the
+#'   anchor, and both window endpoints include their boundary day.
+#' @param source_mappings Data frame with character `source_system`, `arm`,
+#'   `source_event`, `instrument`, and `event_id` columns. Each combination
+#'   of the first four columns maps to exactly one existing event.
+#' @return A list with `events` and `source_lookup` data.tables, each in input
+#'   row order. The tables are independent copies. Extra metadata columns
+#'   are preserved. Use one-dimensional columns in both inputs.
+#' @details For unscheduled events, omit the four schedule columns or use
+#'   missing values in all four fields for those rows. If either table
+#'   includes `project_id`, its values must be non-blank character IDs for
+#'   the same project. Empty inputs with the required columns are valid.
+#'   A `chain_metadata_error` identifies invalid inputs, duplicate IDs,
+#'   malformed schedules, unknown events, or duplicate or ambiguous keys.
+#'
+#'   The window rules are the study's approved definition. A target date
+#'   outside its own window, a fractional offset or a reversed window means
+#'   the schedule would place a visit on the wrong day, so it is rejected
+#'   rather than silently corrected.
+#' @importFrom data.table as.data.table
+#' @filename dashboard_spec
+validate_study_events <- function(event_definitions, source_mappings) {
+  # Return an independent copy because consumers may edit it by reference.
+  as_metadata_table <- function(data, required_columns, field) {
+    if (!is.data.frame(data)) {
+      stop_metadata_error(field, " must be a data frame.")
+    }
+
+    check_unique_metadata_ids(names(data), paste0(field, " column names"))
+    missing_columns <- setdiff(required_columns, names(data))
+    if (length(missing_columns) > 0L) {
+      stop_metadata_error(
+        field, " is missing required columns: ",
+        paste(missing_columns, collapse = ", "), "."
+      )
+    }
+
+    # Conversion can expand matrix columns and lose their configured names.
+    has_dimensions <- vapply(
+      data, function(column) !is.null(dim(column)), logical(1)
+    )
+    if (any(has_dimensions)) {
+      invalid_columns <- names(data)[has_dimensions]
+      stop_metadata_error(
+        field, " requires one-dimensional columns. Invalid columns: ",
+        paste(invalid_columns, collapse = ", "), "."
+      )
+    }
+
+    as.data.table(data)
+  }
+
+  # Ensure each scheduled target lies within the window used by the worklist.
+  check_event_windows <- function(events) {
+    offset_columns <- c(
+      "target_offset_days", "window_start_days", "window_end_days"
+    )
+    schedule_columns <- c("anchor", offset_columns)
+    has_column <- schedule_columns %in% names(events)
+    if (!any(has_column)) {
+      # No schedule columns at all means the study has no scheduled events.
+      return(invisible(NULL))
+    }
+    # A partial schedule would leave some events with a window and others
+    # with none, so either all four columns exist or none do.
+    if (!all(has_column)) {
+      stop_metadata_error(
+        "The event schedule columns must be supplied together."
+      )
+    }
+
+    anchor <- events[["anchor"]]
+    if (!is.character(anchor)) {
+      stop_metadata_error("event_definitions$anchor must be character.")
+    }
+
+    offsets <- as.list(events)[offset_columns]
+    for (column in offset_columns) {
+      values <- offsets[[column]]
+      if (!is.numeric(values)) {
+        stop_metadata_error(
+          "event_definitions$", column, " must contain numeric day offsets."
+        )
+      }
+    }
+
+    target <- offsets[["target_offset_days"]]
+    window_start <- offsets[["window_start_days"]]
+    window_end <- offsets[["window_end_days"]]
+
+    # Check each column before combining results. Combining the values can
+    # coerce numeric offsets to integer64 and drop their fractional part.
+    supplied_offsets <- lapply(
+      offsets, function(days) !is.na(days) | is.nan(days)
+    )
+    whole_offsets <- lapply(
+      offsets, function(days) is.finite(days) & days == trunc(days)
+    )
+    # Only a missing anchor and entirely missing offsets mark an event as
+    # unscheduled. A NaN counts as a supplied, invalid offset.
+    has_schedule <- !is.na(anchor) | Reduce(`|`, supplied_offsets)
+    # Both window ends are inclusive, so target must sit between them.
+    valid_schedule <- !is.na(anchor) & nzchar(trimws(anchor)) &
+      Reduce(`&`, whole_offsets) & window_start <= target & target <= window_end
+    invalid <- has_schedule & !valid_schedule
+
+    if (any(invalid)) {
+      invalid_events <- events[["event_id"]][invalid]
+      stop_metadata_error(
+        "event_definitions has an invalid visit window or anchor for: ",
+        paste(invalid_events, collapse = ", "), "."
+      )
+    }
+
+    invisible(NULL)
+  }
+
+  # The four source columns together identify one mapped observation. The
+  # event ID is what that observation should become.
+  source_key_columns <- c("source_system", "arm", "source_event", "instrument")
+  mapping_columns <- c(source_key_columns, "event_id")
+  events <- as_metadata_table(
+    event_definitions, "event_id", "event_definitions"
+  )
+  lookup <- as_metadata_table(
+    source_mappings, mapping_columns, "source_mappings"
+  )
+
+  check_unique_metadata_ids(events[["event_id"]], "event_definitions$event_id")
+  for (column in mapping_columns) {
+    check_metadata_ids(lookup[[column]], paste0("source_mappings$", column))
+  }
+
+  # A definition and a mapping from different projects would attach one
+  # study's source field to another study's event.
+  event_projects <- events[["project_id"]]
+  mapping_projects <- lookup[["project_id"]]
+  if (!is.null(event_projects)) {
+    check_metadata_ids(event_projects, "event_definitions$project_id")
+  }
+  if (!is.null(mapping_projects)) {
+    check_metadata_ids(mapping_projects, "source_mappings$project_id")
+  }
+  if (length(unique(c(event_projects, mapping_projects))) > 1L) {
+    stop_metadata_error(
+      "Event definitions and mappings must use the same project_id."
+    )
+  }
+
+  check_event_windows(events)
+  # A mapping must name an event that exists, or a joined observation would
+  # have no window and no canonical label.
+  check_metadata_reference(
+    lookup[["event_id"]],
+    events[["event_id"]],
+    "source_mappings$event_id",
+    size = NULL
+  )
+
+  # Repeated keys would produce more than one row when observations are joined.
+  # Report whether the repeat maps to the same event (a duplicate) or to two
+  # different events (an ambiguous mapping), because the fixes differ.
+  repeated_row <- anyDuplicated(lookup, by = source_key_columns)
+  if (repeated_row > 0L) {
+    same_key <- rep(TRUE, nrow(lookup))
+    key_values <- character(length(source_key_columns))
+    for (position in seq_along(source_key_columns)) {
+      column <- source_key_columns[[position]]
+      key_values[[position]] <- lookup[[column]][[repeated_row]]
+      same_key <- same_key & lookup[[column]] == key_values[[position]]
+    }
+
+    mapped_ids <- unique(lookup[["event_id"]][same_key])
+    issue <- if (length(mapped_ids) > 1L) "an ambiguous" else "a duplicate"
+    key_description <- paste(source_key_columns, key_values, sep = "=")
+    stop_metadata_error(
+      "source_mappings has ", issue, " source key (",
+      paste(key_description, collapse = ", "), ")."
+    )
+  }
+
+  list(events = events, source_lookup = lookup)
+}
+```
+
+```{r examples-validate_study_events}
+events <- data.frame(
+  event_id = "day_21",
+  anchor = "enrolment_date",
+  target_offset_days = 21L,
+  window_start_days = 18L,
+  window_end_days = 24L
+)
+mappings <- data.frame(
+  source_system = "demo",
+  arm = "main",
+  source_event = "follow_up_1",
+  instrument = "visit",
+  event_id = "day_21"
+)
+
+view <- list(id = "visits", title = "Study visits", components = list())
+metadata <- list(
+  title = "Study dashboard",
+  views = list(view),
+  rules = list(),
+  event_definitions = events,
+  source_mappings = mappings
+)
+
+compile_dashboard(metadata)$source_lookup
+```
+
+The fictional Day 21 visit is expected 21 days after enrolment, with a
+window from day 18 to day 24. The mapping says the `demo` system, `main` arm,
+`follow_up_1` event and `visit` instrument supply that visit. The compiled
+lookup repeats that single mapping as a data.table, which a later join uses to
+find the recorded visit for the expected day.
+
+```{r tests-validate_study_events}
+event_fixture <- data.frame(
+  event_id = c("day_21", "enrolment"),
+  anchor = c("enrolment_date", NA_character_),
+  target_offset_days = c(21L, NA_integer_),
+  window_start_days = c(18L, NA_integer_),
+  window_end_days = c(24L, NA_integer_)
+)
+mapping_fixture <- data.frame(
+  source_system = "demo",
+  arm = c("main", "extension"),
+  source_event = "visit_1",
+  instrument = "follow_up",
+  event_id = c("day_21", "enrolment")
+)
+
+testthat::test_that("the source lookup preserves distinct arms and order", {
+  events <- data.table::as.data.table(event_fixture)
+  mappings <- data.table::as.data.table(mapping_fixture)
+  spec <- validate_study_events(events, mappings)
+
+  testthat::expect_identical(spec$events$event_id, c("day_21", "enrolment"))
+  testthat::expect_identical(spec$source_lookup$arm, c("main", "extension"))
+  testthat::expect_identical(
+    spec$source_lookup$event_id,
+    c("day_21", "enrolment")
+  )
+
+  # The lookup is owned by the result, so edits cannot change input metadata.
+  data.table::set(
+    spec$source_lookup, i = 1L, j = "event_id", value = "enrolment"
+  )
+  testthat::expect_identical(mappings$event_id, c("day_21", "enrolment"))
+  data.table::set(spec$events, i = 1L, j = "event_id", value = "other")
+  testthat::expect_identical(events$event_id, c("day_21", "enrolment"))
+})
+
+testthat::test_that("source keys are unique and resolve to canonical events", {
+  ambiguous <- mapping_fixture
+  ambiguous$arm <- "main"
+  testthat::expect_error(
+    validate_study_events(event_fixture, ambiguous),
+    "ambiguous source key"
+  )
+
+  duplicate <- mapping_fixture[c(1L, 1L), ]
+  testthat::expect_error(
+    validate_study_events(event_fixture, duplicate),
+    "duplicate source key"
+  )
+
+  unknown <- mapping_fixture
+  unknown$event_id[1L] <- "unknown_event"
+  testthat::expect_error(
+    validate_study_events(event_fixture, unknown),
+    "event_id.*unknown.*unknown_event"
+  )
+
+  duplicate_events <- event_fixture[c(1L, 1L), ]
+  testthat::expect_error(
+    validate_study_events(duplicate_events, mapping_fixture),
+    "duplicate.*day_21"
+  )
+
+  other_study <- mapping_fixture
+  other_study$project_id <- "study_b"
+  scoped_events <- event_fixture
+  scoped_events$project_id <- "study_a"
+  testthat::expect_error(
+    validate_study_events(scoped_events, other_study),
+    "same project_id"
+  )
+})
+
+testthat::test_that("configured visit windows are inclusive and well formed", {
+  events <- event_fixture
+  events$window_start_days[1L] <- 21L
+  events$window_end_days[1L] <- 21L
+  result <- validate_study_events(events, mapping_fixture)
+  testthat::expect_identical(result$events$window_end_days[1L], 21L)
+
+  events$window_end_days[1L] <- 20L
+  testthat::expect_error(
+    validate_study_events(events, mapping_fixture),
+    "invalid visit window.*day_21"
+  )
+
+  events <- event_fixture
+  events$target_offset_days[1L] <- 20.5
+  testthat::expect_error(
+    validate_study_events(events, mapping_fixture),
+    "invalid visit window.*day_21"
+  )
+
+  events <- event_fixture
+  events$anchor[1L] <- NA_character_
+  testthat::expect_error(
+    validate_study_events(events, mapping_fixture),
+    "invalid visit window.*day_21"
+  )
+
+  events <- event_fixture
+  events$window_start_days <- NULL
+  testthat::expect_error(
+    validate_study_events(events, mapping_fixture),
+    "schedule columns.*together"
+  )
+})
+
+testthat::test_that("empty event data keeps the lookup schema", {
+  result <- validate_study_events(
+    event_fixture[FALSE, ],
+    mapping_fixture[FALSE, ]
+  )
+
+  testthat::expect_equal(nrow(result$events), 0L)
+  testthat::expect_equal(nrow(result$source_lookup), 0L)
+  testthat::expect_identical(
+    names(result$source_lookup),
+    names(mapping_fixture)
+  )
+})
+
+testthat::test_that("matrix columns fail before metadata conversion", {
+  events <- event_fixture
+  events$target_offset_days <- I(matrix(c(21L, NA_integer_), ncol = 1L))
+  testthat::expect_error(
+    validate_study_events(events, mapping_fixture),
+    "event_definitions.*one-dimensional.*target_offset_days",
+    class = "chain_metadata_error"
+  )
+
+  mappings <- mapping_fixture
+  mappings$extra <- matrix(1:4, ncol = 2L)
+  testthat::expect_error(
+    validate_study_events(event_fixture, mappings),
+    "source_mappings.*one-dimensional.*extra",
+    class = "chain_metadata_error"
+  )
+})
+
+testthat::test_that("mixed offset types preserve the whole-day check", {
+  testthat::skip_if_not_installed("bit64")
+  events <- event_fixture
+  events$target_offset_days <- bit64::as.integer64(events$target_offset_days)
+  events$window_end_days <- bit64::as.integer64(events$window_end_days)
+  result <- validate_study_events(events, mapping_fixture)
+  testthat::expect_identical(
+    result$events$target_offset_days,
+    events$target_offset_days
+  )
+
+  events$window_start_days[1L] <- 18.25
+  testthat::expect_error(
+    validate_study_events(events, mapping_fixture),
+    "invalid visit window.*day_21",
+    class = "chain_metadata_error"
+  )
+})
+```
+
+## Compile dashboard metadata from prepared legacy rules
+
+```{r function-compile_legacy_dashboard}
+#' Build dashboard metadata from prepared legacy rules
+#'
+#' Use this to turn a prepared legacy project into the dashboard the app
+#' renders. The caller supplies the three tables from
+#' [prepare_legacy_rules()] and a title. The result is the same compiled
+#' specification that [compile_dashboard()] returns, so the legacy and
+#' configured paths share one downstream contract.
+#'
+#' Stable process rule IDs become rule IDs and stable presentation IDs become
+#' component IDs. Display names, order and form codes remain presentation
+#' values.
+#'
+#' @param prepared_rules A list from [prepare_legacy_rules()] with
+#'   `process_rules`, `present_rules` and `process_details`.
+#' @param title One non-blank dashboard title.
+#' @param event_ids Optional character vector of canonical event IDs added to
+#'   every rule.
+#' @param event_definitions,source_mappings Optional validated event metadata
+#'   passed to [compile_dashboard()]. Supply both together with `event_ids`.
+#' @param additional_views Optional list of reviewed views to append after the
+#'   generated views. Each view must contain an `id`, `title` and `components`,
+#'   and its components use rule IDs that already exist in `prepared_rules`.
+#'   Use this to bind a reviewed calculation to several presentations without
+#'   adding rows to the legacy rule tables.
+#' @param rule_overrides Optional named list keyed by process rule ID. Each
+#'   entry may replace `type`, `site_field` or `date_field`.
+#'   Use it only where a reviewed calculation and dataset replace an
+#'   unsupported legacy rule. Unlisted rules are unchanged.
+#' @return Named metadata for `compile_dashboard()` with `title`, `rules`
+#'   and `views`. Views are grouped by page, subpage and tab in prepared
+#'   order. Only renderer types known to the prototype are retained:
+#'   `DataTable`, `Query`, `Plot`, `Table1` and `value_box`.
+#' @details Each rule combines its process row with matching input details in
+#'   their original order. Duplicate presentation IDs or process rules without
+#'   a presentation are reported by `compile_dashboard()`. Missing or
+#'   unsupported configuration raises `chain_metadata_error`.
+#'
+#'   A view's first presentation becomes its CSV component, so the default
+#'   download follows the first table or card on that tab. `rule_overrides`
+#'   cannot change a dataset, because the dataset is a property of the saved
+#'   process rule rather than of a display; supplying one fails.
+#' @export
+#' @filename dashboard_spec
+compile_legacy_dashboard <- function(prepared_rules, title,
+                                     event_ids = NULL,
+                                     event_definitions = NULL,
+                                     source_mappings = NULL,
+                                     additional_views = NULL,
+                                     rule_overrides = NULL) {
+  check_metadata_ids(title, "title", size = 1L)
+  if (!is.list(prepared_rules) || is.data.frame(prepared_rules)) {
+    stop_metadata_error("prepared_rules must be a named list.")
+  }
+  rule_tables <- c("process_rules", "present_rules", "process_details")
+  if (!all(rule_tables %in% names(prepared_rules))) {
+    stop_metadata_error("prepared_rules must contain the three rule tables.")
+  }
+  process <- data.table::as.data.table(prepared_rules[["process_rules"]])
+  presentations <- data.table::as.data.table(
+    prepared_rules[["present_rules"]]
+  )
+  details <- data.table::as.data.table(prepared_rules[["process_details"]])
+  # A project with no active presentation has no page to build, so this is
+  # reported before any view is assembled.
+  if (nrow(presentations) == 0L) {
+    stop_metadata_error("No active presentations are available.")
+  }
+
+  # Map the legacy renderer labels to one component type each. A label
+  # outside this list has no reviewed renderer and fails below.
+  renderer_types <- c(
+    DataTable = "table", Query = "queries", Plot = "plot",
+    Table1 = "table", value_box = "stat"
+  )
+  ui_types <- unique(as.character(presentations[["ui_type"]]))
+  unsupported <- setdiff(ui_types, names(renderer_types))
+  if (length(unsupported) > 0L) {
+    stop_metadata_error(
+      "Unsupported presentation types: ",
+      paste(unsupported, collapse = ", "), "."
+    )
+  }
+  if (!is.null(event_ids) &&
+      (!is.character(event_ids) || anyNA(event_ids) ||
+         any(!nzchar(trimws(event_ids))) || anyDuplicated(event_ids) > 0L)) {
+    stop_metadata_error("event_ids must contain unique non-blank IDs.")
+  }
+  if (is.null(event_definitions) != is.null(source_mappings)) {
+    stop_metadata_error("Event definitions and source mappings go together.")
+  }
+  if (!is.null(event_ids) && is.null(event_definitions)) {
+    stop_metadata_error("Event IDs require validated event definitions.")
+  }
+
+  process_ids <- as.character(process[["id"]])
+  rule_ids <- as.character(presentations[["process_rule_id"]])
+  unknown_rules <- setdiff(rule_ids, process_ids)
+  if (length(unknown_rules) > 0L) {
+    stop_metadata_error(
+      "Presentations refer to unknown process rules: ",
+      paste(unknown_rules, collapse = ", "), "."
+    )
+  }
+
+  # One rule per presented process, carrying its presentation-specific
+  # display settings and the ordered input details for that process.
+  detail_rule_ids <- as.character(details[["rule_id"]])
+  # Return the ordered input rows for one process rule, or NULL when the
+  # rule has no configured inputs.
+  input_fields <- function(rule_id) {
+    rows <- which(
+      detail_rule_ids == rule_id & details[["rule_type"]] == "input"
+    )
+    if (length(rows) == 0L) {
+      return(NULL)
+    }
+    details[rows, .(
+      var_name = as.character(var_name),
+      field_name = as.character(field_name),
+      constructor = as.character(constructor),
+      action = as.character(action)
+    )]
+  }
+  # `match()` finds the first process row for each presented rule, so a rule
+  # shown more than once is compiled once and shared by those presentations.
+  process_index <- match(unique(rule_ids), process_ids)
+  rules <- lapply(seq_along(process_index), function(position) {
+    process_row <- process[process_index[[position]]]
+    rule_id <- as.character(process_row[["id"]])
+    custom_code <- process_row[["use_custom_code"]]
+    if (is.null(custom_code) || length(custom_code) == 0L) {
+      custom_code <- FALSE
+    } else {
+      custom_code <- tolower(trimws(as.character(custom_code[[1L]])))
+      custom_code <- !is.na(custom_code) &&
+        custom_code %in% c("1", "true", "yes", "on")
+    }
+    rule <- list(
+      id = rule_id,
+      type = as.character(process_row[["rule_type"]]),
+      target_variable = as.character(process_row[["target_variable"]]),
+      return_fields = as.character(process_row[["return_fields"]]),
+      meta_data = as.character(process_row[["meta_data"]]),
+      dataset = as.character(process_row[["dataset"]]),
+      use_custom_code = custom_code
+    )
+    filter_details <- input_fields(rule_id)
+    if (!is.null(filter_details)) {
+      rule$input_details <- filter_details
+      # Legacy applied each input only to the rules that declared it. The
+      # first date control supplies the date field for this rule; a second
+      # date control would be ambiguous, so it is not silently chosen.
+      date_rows <- which(
+        filter_details$constructor %in% c(
+          "dateRangeInput", "calendarRangeInput"
+        )
+      )
+      if (length(date_rows) > 0L) {
+        rule$date_field <- filter_details$field_name[[date_rows[[1L]]]]
+        rule$study_time_zone <- NULL
+      }
+      site_rows <- which(filter_details$constructor == "selectInput")
+      if (length(site_rows) > 0L) {
+        rule$site_field <- filter_details$field_name[[site_rows[[1L]]]]
+      }
+    }
+    if (!is.null(event_ids)) {
+      rule$event_ids <- event_ids
+    }
+    rule
+  })
+  names(rules) <- vapply(rules, `[[`, character(1), "id")
+  if (!is.null(rule_overrides)) {
+    if (!is.list(rule_overrides) || is.data.frame(rule_overrides) ||
+        is.null(names(rule_overrides)) ||
+        any(!names(rule_overrides) %in% names(rules))) {
+      stop_metadata_error("rule_overrides must name configured rule IDs.")
+    }
+    # Only the reviewed replacement fields are allowed. A dataset override
+    # is rejected because it would change which prepared data a saved rule
+    # reads without a matching reviewed view.
+    allowed_overrides <- c("type", "site_field", "date_field")
+    for (rule_id in names(rule_overrides)) {
+      override <- rule_overrides[[rule_id]]
+      if (!is.list(override) || is.data.frame(override) ||
+          !all(names(override) %in% allowed_overrides)) {
+        stop_metadata_error(
+          "Rule overrides may change type, filter fields or record dataset."
+        )
+      }
+      for (field in names(override)) {
+        value <- override[[field]]
+        if (!is.character(value) || length(value) != 1L || is.na(value) ||
+            !nzchar(trimws(value))) {
+          stop_metadata_error("Rule override values must be non-blank text.")
+        }
+        rules[[rule_id]][[field]] <- value
+      }
+    }
+  }
+  rules <- unname(rules)
+
+  # Views group presentations by page, subpage and tab in input order.
+  # `unique()` keeps the first appearance of each menu location, so the
+  # generated view order matches the configured order.
+  view_keys <- unique(presentations[, .(page, subpage, tab)])
+  views <- lapply(seq_len(nrow(view_keys)), function(position) {
+    key <- view_keys[position]
+    rows <- presentations[
+      page == key$page & subpage == key$subpage & tab == key$tab
+    ]
+    # A presentation ID is stable, so prefixing it gives a component ID that
+    # stays the same across rebuilds and across a reader's downloads.
+    component_ids <- paste0(
+      "presentation_", as.character(rows[["id"]])
+    )
+    components <- lapply(seq_len(nrow(rows)), function(component_position) {
+      row <- rows[component_position]
+      list(
+        id = component_ids[[component_position]],
+        type = unname(renderer_types[[as.character(row[["ui_type"]])]]),
+        title = as.character(row[["title"]]),
+        rule_id = as.character(row[["process_rule_id"]]),
+        form_code = as.character(row[["rule_name"]])
+      )
+    })
+    # A header tab shows headline cards, so its label alone would be
+    # uninformative. Fall back to the subpage for that case.
+    tab_label <- trimws(as.character(key$tab))
+    view_title <- if (nzchar(tab_label) && tab_label != "header") {
+      paste(as.character(key$page), tab_label, sep = " / ")
+    } else {
+      paste(
+        as.character(key$page), as.character(key$subpage), sep = " / "
+      )
+    }
+    list(
+      id = paste0("view_", position),
+      title = view_title,
+      csv_component = components[[1L]]$id,
+      components = components
+    )
+  })
+
+  if (!is.null(additional_views)) {
+    if (!is.list(additional_views) || is.data.frame(additional_views)) {
+      stop_metadata_error("additional_views must be a list of views.")
+    }
+    views <- c(views, additional_views)
+  }
+
+  metadata <- list(title = title, rules = rules, views = views)
+  if (!is.null(event_definitions)) {
+    metadata$event_definitions <- event_definitions
+    metadata$source_mappings <- source_mappings
+  }
+  dashboard <- compile_dashboard(metadata)
+  dashboard$views <- snapshot_navigation(dashboard$views, presentations)
+  dashboard
+}
+```
+
+```{r examples-compile_legacy_dashboard}
+legacy_rules <- list(
+  process_rules = data.frame(
+    id = 1L, rule_name = "visits", status = "on",
+    target_variable = "visit_date", return_fields = "record_id,site",
+    meta_data = NA_character_, dataset = "visits",
+    rule_type = "summary"
+  ),
+  present_rules = data.frame(
+    id = 11L, page = "Follow-up", subpage = "Worklists", tab = "Visits",
+    rule_name = "visits", title = "Upcoming visits",
+    ui_type = "DataTable"
+  ),
+  process_details = data.frame(
+    id = 21L, rule_id = 1L, rule_type = "input",
+    var_name = "site", field_name = "site",
+    constructor = "selectInput", action = "filter"
+  )
+)
+prepare_rules <- utils::getFromNamespace(
+  "prepare_legacy_rules", "chainDashboard"
+)
+legacy_dashboard <- compile_legacy_dashboard(
+  prepare_rules(legacy_rules), title = "Example study"
+)
+names(legacy_dashboard$views)
+legacy_dashboard$views[[1L]]$components[[1L]]$title
+```
+
+The single presented rule becomes view `view_1`, titled `Follow-up / Visits`.
+Its one component keeps the presentation ID in `presentation_11` and the
+display title `Upcoming visits`. The site input detail becomes the compiled
+rule's `site_field`, so a site filter will apply to this rule.
+
+```{r tests-compile_legacy_dashboard}
+testthat::test_that("legacy presentations become stable dashboard components",
+                    {
+  legacy_rules <- list(
+    process_rules = data.frame(
+      id = c(1L, 2L), rule_name = c("visits", "totals"),
+      status = c("on", "on"), target_variable = c("visit_date", NA),
+      return_fields = c("record_id,site", "screened,enrolled"),
+      meta_data = c(NA_character_, NA_character_),
+      dataset = c("visits", "totals"),
+      rule_type = c("summary", "summary")
+    ),
+    present_rules = data.frame(
+      id = c(11L, 12L, 13L),
+      page = "Follow-up", subpage = c("Worklists", "Worklists", "Header"),
+      tab = c("Visits", "Visits", "header"),
+      rule_name = c("visits", "totals", "totals"),
+      title = c("Upcoming visits", "Totals", "Header"),
+      ui_type = c("DataTable", "value_box", "value_box")
+    ),
+    process_details = data.frame(
+      id = 21L, rule_id = 1L, rule_type = "input",
+      var_name = "site", field_name = "site",
+      constructor = "selectInput", action = "filter"
+    )
+  )
+  prepared <- prepare_legacy_rules(legacy_rules)
+  event_definitions <- data.frame(
+    event_id = "enrolment", anchor = NA_character_,
+    target_offset_days = NA_integer_, window_start_days = NA_integer_,
+    window_end_days = NA_integer_
+  )
+  source_mappings <- data.frame(
+    source_system = "demo", arm = "main", source_event = "entry",
+    instrument = "enrolment", event_id = "enrolment"
+  )
+  dashboard <- compile_legacy_dashboard(
+    prepared, title = "Example study", event_ids = "enrolment",
+    event_definitions = event_definitions,
+    source_mappings = source_mappings
+  )
+
+  testthat::expect_identical(dashboard$title, "Example study")
+  testthat::expect_identical(names(dashboard$rules), c("1", "2"))
+  testthat::expect_identical(
+    dashboard$rules[["1"]]$input_details$field_name, "site"
+  )
+  testthat::expect_identical(dashboard$rules[["1"]]$event_ids, "enrolment")
+  testthat::expect_identical(names(dashboard$components),
+                             c("presentation_11", "presentation_12",
+                               "presentation_13"))
+  testthat::expect_identical(
+    dashboard$views[[1L]]$components[[1L]]$rule_id, "1"
+  )
+  testthat::expect_identical(
+    dashboard$views[[1L]]$components[[2L]]$type, "stat"
+  )
+
+  reviewed <- list(
+    id = "reviewed_screening",
+    title = "Screening / Enrolment pilot",
+    csv_component = "pilot_kpi",
+    components = list(
+      list(id = "pilot_kpi", type = "stat", title = "Enrolled",
+           rule_id = "2", field = "period_enrolled"),
+      list(id = "pilot_trend", type = "plot", title = "Enrolment trend",
+           rule_id = "2")
+    )
+  )
+  with_pilot <- compile_legacy_dashboard(
+    prepared, title = "Example study", additional_views = list(reviewed)
+  )
+  testthat::expect_identical(
+    names(with_pilot$views)[[length(with_pilot$views)]],
+    "reviewed_screening"
+  )
+  testthat::expect_identical(
+    with_pilot$components$pilot_kpi$rule_id, "2"
+  )
+  overridden <- compile_legacy_dashboard(
+    prepared, title = "Example study",
+    rule_overrides = list(`1` = list(
+      type = "enrolment_summary", site_field = "site",
+      date_field = "visit_date"
+    ))
+  )
+  testthat::expect_identical(
+    overridden$rules[["1"]]$type, "enrolment_summary"
+  )
+  testthat::expect_identical(
+    overridden$rules[["1"]]$date_field, "visit_date"
+  )
+  # The override must not mutate the prepared source tables.
+  testthat::expect_identical(
+    as.character(prepared$process_rules$rule_type[[1L]]), "summary"
+  )
+  testthat::expect_error(
+    compile_legacy_dashboard(
+      prepared, title = "Example study",
+      rule_overrides = list(`99` = list(type = "enrolment_summary"))
+    ),
+    "configured rule IDs", class = "chain_metadata_error"
+  )
+  testthat::expect_error(
+    compile_legacy_dashboard(
+      prepared, title = "Example study",
+      rule_overrides = list(`1` = list(dataset = "entry_df"))
+    ),
+    "Rule overrides", class = "chain_metadata_error"
+  )
+  testthat::expect_error(
+    compile_legacy_dashboard(
+      prepared, title = "Example study",
+      additional_views = list(list(id = "pilot", title = "Pilot"))
+    ),
+    class = "chain_metadata_error"
+  )
+
+  invalid <- prepared
+  invalid$present_rules$ui_type[[1L]] <- "Map"
+  testthat::expect_error(
+    compile_legacy_dashboard(invalid, title = "Example study"),
+    "Unsupported presentation types", class = "chain_metadata_error"
+  )
+  invalid <- prepared
+  invalid$present_rules$process_rule_id[[1L]] <- "99"
+  testthat::expect_error(
+    compile_legacy_dashboard(invalid, title = "Example study"),
+    "unknown process rules", class = "chain_metadata_error"
+  )
+})
+```
+
+
+```{r function-ui_rule_roles}
+#' List the role of each supported UI constructor
+#'
+#' @return A named character vector used by extraction and validation.
+#' @export
+#' @filename dashboard_spec
+ui_rule_roles <- function() {
+  c(
+    plotOutput = "plot", plotlyOutput = "plot",
+    valueBoxOutput = "stat", dataTableOutput = "table",
+    DTOutput = "table", tableOutput = "table", textOutput = "text",
+    uiOutput = "dynamic", htmlOutput = "dynamic", downloadBttn = "action",
+    downloadButton = "action", downloadLink = "action",
+    actionButton = "action", fileInput = "input",
+    selectInput = "input", dateRangeInput = "input", dateInput = "input",
+    checkboxInput = "input", radioButtons = "input", numericInput = "input",
+    sliderInput = "input", textInput = "input"
+  )
+}
+```
+
+
+```{r function-validate_ui_rules}
+#' Validate the UI rule layout standard
+#'
+#' @param rules A data frame with one row per UI widget or absent view.
+#' @return The validated rules, ordered for display, with integer widths
+#'   and order values. Blank widths remain `NA`. Invalid rules raise an
+#'   error with the affected records and fields.
+#' @export
+#' @filename dashboard_spec
+validate_ui_rules <- function(rules) {
+  fields <- c(
+    "page", "subpage", "menu_id", "tab", "constructor", "role",
+    "widget_id", "label", "width", "condition", "order"
+  )
+  if (!is.data.frame(rules)) {
+    stop("Supply a table of UI rules.", call. = FALSE)
+  }
+  absent <- setdiff(fields, names(rules))
+  control_fields <- c("binding", "choices", "selected", "targets")
+  unexpected <- setdiff(names(rules), c(fields, control_fields))
+  repeated <- unique(names(rules)[duplicated(names(rules))])
+  header_errors <- c(
+    if (length(absent)) paste("Missing columns:", paste(absent, collapse = ", ")),
+    if (length(unexpected)) {
+      paste("Unknown columns:", paste(unexpected, collapse = ", "))
+    },
+    if (length(repeated)) {
+      paste("Repeated columns:", paste(repeated, collapse = ", "))
+    }
+  )
+  if (length(header_errors)) {
+    stop(paste(header_errors, collapse = "\n"), call. = FALSE)
+  }
+
+  for (column in setdiff(control_fields, names(rules))) {
+    rules[[column]] <- rep("", nrow(rules))
+  }
+  rules <- rules[c(fields, control_fields)]
+  rules[] <- lapply(rules, function(column) {
+    column <- trimws(as.character(column))
+    column[is.na(column)] <- ""
+    column
+  })
+  filled <- rowSums(rules != "") > 0L
+  row_numbers <- which(filled) + 1L
+  rules <- rules[filled, , drop = FALSE]
+  if (nrow(rules) == 0L) {
+    stop("Add at least one UI rule below the header.", call. = FALSE)
+  }
+
+  errors <- character()
+  add_error <- function(rows, message) {
+    errors <<- c(errors, sprintf("Row %d: %s", row_numbers[rows], message))
+  }
+  required <- c("page", "subpage", "menu_id", "tab", "role", "label", "order")
+  for (column in required) {
+    add_error(!nzchar(rules[[column]]), paste("Enter", column))
+  }
+
+  roles <- ui_rule_roles()
+  placeholders <- rules$role == "missing"
+  known_role <- rules$role %in% c(unname(roles), "missing")
+  matching_role <- unname(roles[rules$constructor])
+  add_error(!known_role, "Choose a role from the template.")
+  add_error(
+    known_role & !placeholders &
+      (is.na(matching_role) | matching_role != rules$role),
+    "Choose a constructor that matches role."
+  )
+  add_error(
+    placeholders & (nzchar(rules$constructor) | nzchar(rules$widget_id)),
+    "A missing view leaves constructor and widget_id blank."
+  )
+  headline <- tolower(rules$tab) == "header"
+  add_error(headline & rules$role != "stat", "A header row needs role stat.")
+  rules$tab[headline] <- "header"
+
+  id_pattern <- "^[A-Za-z][A-Za-z0-9_]*$"
+  add_error(
+    nzchar(rules$menu_id) & !grepl(id_pattern, rules$menu_id),
+    "menu_id must start with a letter and use letters, numbers or underscores."
+  )
+  add_error(
+    !placeholders & !grepl(id_pattern, rules$widget_id),
+    "widget_id must start with a letter and use letters, numbers or underscores."
+  )
+  add_error(
+    nzchar(rules$widget_id) & duplicated(rules$widget_id),
+    "widget_id already appears in an earlier rule."
+  )
+
+  widths <- suppressWarnings(as.integer(rules$width))
+  positions <- suppressWarnings(as.integer(rules$order))
+  add_error(
+    nzchar(rules$width) &
+      (!grepl("^[0-9]+$", rules$width) | !widths %in% seq_len(12L)),
+    "width must be blank or a whole number from 1 to 12."
+  )
+  add_error(
+    nzchar(rules$order) &
+      (!grepl("^[0-9]+$", rules$order) | is.na(positions) | positions < 1L),
+    "order must be a positive whole number within the R integer range."
+  )
+  add_error(
+    !is.na(positions) & duplicated(positions),
+    "order already appears in an earlier rule."
+  )
+
+  paths <- unique(rules[c("menu_id", "page", "subpage")])
+  repeated_id <- paths$menu_id[duplicated(paths$menu_id)]
+  repeated_path <- duplicated(paths[c("page", "subpage")]) |
+    duplicated(paths[c("page", "subpage")], fromLast = TRUE)
+  add_error(
+    rules$menu_id %in% repeated_id,
+    "Use each menu_id for one page and subpage."
+  )
+  add_error(
+    rules$menu_id %in% paths$menu_id[repeated_path],
+    "Use one menu_id for this page and subpage."
+  )
+
+  tab_keys <- paste(rules$menu_id, rules$tab, sep = "\n")
+  visible_roles <- c("table", "plot", "stat", "text", "dynamic", "missing")
+  visible_tabs <- tab_keys[rules$role %in% visible_roles]
+  add_error(
+    !(tab_keys %in% visible_tabs) & !duplicated(tab_keys),
+    "This tab needs an output or a missing-view row."
+  )
+
+  configured <- nzchar(rules$binding)
+  allowed <- "^(site|dates|x|y|variable|category|group|choice|filter:[A-Za-z][A-Za-z0-9_]*)$"
+  add_error(configured & rules$role != "input", "Only an input can bind a control.")
+  add_error(configured & !grepl(allowed, rules$binding), "Unknown input binding.")
+  is_date <- rules$constructor == "dateRangeInput"
+  is_selector <- rules$constructor %in% c("selectInput", "radioButtons")
+  add_error(
+    configured & !(is_date & rules$binding == "dates" |
+                   is_selector & rules$binding != "dates"),
+    "Use dateRangeInput for dates and selectInput or radioButtons for choices."
+  )
+  for (index in which(configured)) {
+    condition <- rules$condition[[index]]
+    if (nzchar(condition) && is.null(ui_control_dependency(condition))) {
+      add_error(index, "Use a supported equality condition for this control.")
+    }
+    options <- split_ui_values(rules$choices[[index]])
+    if (is_selector[[index]] && !length(options) &&
+        rules$binding[[index]] != "site") {
+      add_error(index, "Enter choices separated by |.")
+    }
+    default <- rules$selected[[index]]
+    if (length(options) && nzchar(default) && !default %in% options) {
+      add_error(index, "The selected value must be one of the choices.")
+    }
+    targets <- split_ui_values(rules$targets[[index]])
+    report_outputs <- rules$widget_id[tab_keys == tab_keys[[index]] &
+      rules$role %in% c("table", "plot", "stat")]
+    if (!all(targets %in% report_outputs)) {
+      add_error(index, "Each target must be a table, plot or stat in this tab.")
+    }
+  }
+
+  if (length(errors)) {
+    stop(paste(c("Invalid UI rules.", errors), collapse = "\n"), call. = FALSE)
+  }
+
+  rules$width <- widths
+  rules$order <- positions
+  rules[order(rules$order), , drop = FALSE]
+}
+```
+
+
+```{r function-split_ui_values}
+#' Split a pipe-separated choices or targets cell
+#' @param value One normalised CSV cell.
+#' @return The non-empty entries in the order supplied.
+#' @noRd
+#' @filename dashboard_spec
+split_ui_values <- function(value) {
+  parts <- trimws(strsplit(value, "|", fixed = TRUE)[[1L]])
+  unique(parts[nzchar(parts)])
+}
+```
+
+
+```{r function-ui_control_dependency}
+#' Read a simple dependency between two controls
+#' @param condition The input's visibility condition from the rules.
+#' @return Parent widget ID and required value, or NULL for no recognised dependency.
+#' @noRd
+#' @filename dashboard_spec
+ui_control_dependency <- function(condition) {
+  pattern <- "^input\\.([A-Za-z][A-Za-z0-9_]*)\\s*==\\s*(['\"])(.*)\\2$"
+  match <- regmatches(condition, regexec(pattern, condition, perl = TRUE))[[1L]]
+  if (length(match)) list(parent = match[[2L]], value = match[[4L]])
+}
+```
+
+
+```{r function-read_ui_rules}
+#' Load and validate a UI rules CSV
+#'
+#' @param path A CSV path. UTF-8 files from Excel may have a byte-order mark.
+#' @return A validated UI rule table in display order.
+#' @export
+#' @filename dashboard_spec
+read_ui_rules <- function(path) {
+  if (!file.exists(path)) {
+    stop("UI rules file not found: ", path, call. = FALSE)
+  }
+  rules <- utils::read.csv(
+    path, check.names = FALSE, colClasses = "character",
+    fileEncoding = "UTF-8-BOM", na.strings = character(), fill = FALSE
+  )
+  has_controls <- "binding" %in% names(rules)
+  if (.row_names_info(rules, type = 1L) > 0L) {
+    stop_metadata_error("UI rules CSV rows exceed the number of header fields.")
+  }
+  layout <- validate_ui_rules(rules)
+  attr(layout, "rule_controls") <- has_controls
+  layout
+}
+```
+
+
+```{r function-ui_preview_sites}
+#' Get the site vocabulary declared in the UI rules
+#' @param controls Compiled report controls.
+#' @return Site choices for the fictional records.
+#' @noRd
+#' @filename dashboard_spec
+ui_preview_sites <- function(controls) {
+  site_controls <- Filter(function(control) control$binding == "site", controls)
+  sites <- unique(unlist(lapply(site_controls, `[[`, "choices")))
+  sites <- sites[!tolower(sites) %in% c("all", "all sites", "all in one")]
+  if (length(sites)) sites else c("Example site A", "Example site B")
+}
+```
+
+
+```{r function-compile_ui_controls}
+#' Compile input rows into report-scoped controls
+#' @param layout A validated UI rule table.
+#' @return Controls keyed by widget ID, each with its target component IDs.
+#' @export
+#' @filename dashboard_spec
+compile_ui_controls <- function(layout) {
+  inputs <- layout[layout$role == "input" & nzchar(layout$binding), ]
+  controls <- lapply(seq_len(nrow(inputs)), function(index) {
+    row <- inputs[index, ]
+    targets <- split_ui_values(row$targets)
+    if (!length(targets) && row$binding != "choice") {
+      roles <- if (row$binding %in% c("x", "y", "variable", "category", "group")) {
+        "plot"
+      } else {
+        c("table", "plot", "stat")
+      }
+      targets <- layout$widget_id[layout$menu_id == row$menu_id &
+        layout$tab == row$tab & layout$role %in% roles]
+    }
+    list(
+      id = row$widget_id,
+      menu_id = row$menu_id,
+      tab = row$tab,
+      label = row$label,
+      constructor = row$constructor,
+      binding = row$binding,
+      choices = split_ui_values(row$choices),
+      selected = row$selected,
+      targets = if (length(targets)) paste0("card_", targets) else character(),
+      dependency = ui_control_dependency(row$condition)
+    )
+  })
+  controls <- stats::setNames(controls, inputs$widget_id)
+  for (control in controls) {
+    dependency <- control$dependency
+    if (is.null(dependency)) next
+    parent <- controls[[dependency$parent]]
+    if (is.null(parent) || identical(control$id, parent$id) ||
+        !identical(parent$menu_id, control$menu_id) ||
+        !identical(parent$tab, control$tab) ||
+        !is.null(parent$dependency) || !dependency$value %in% parent$choices) {
+      stop_metadata_error("Invalid dependency for control ", control$id, ".")
+    }
+  }
+  sites <- ui_preview_sites(controls)
+  lapply(controls, function(control) {
+    if (control$binding == "site" && !length(control$choices)) {
+      control$choices <- c("All sites", sites)
+    }
+    if (!nzchar(control$selected) && length(control$choices)) {
+      control$selected <- control$choices[[1L]]
+    }
+    control
+  })
+}
+```
+
+
+```{r function-snapshot_navigation}
+# Fusen needs the @export text here to keep this internal help page.
+#' Restore the saved page and tab structure on compiled views
+#'
+#' @param views Ordered compiled views keyed by view ID.
+#' @param presentations Active presentation rules with page, subpage, tab,
+#'   presentation IDs, process rule IDs and any configured positions.
+#' @return The same views with their saved page, label and display order.
+#' @filename dashboard_spec
+snapshot_navigation <- function(views, presentations) {
+  presentations <- as.data.frame(presentations)
+  position_fields <- c(
+    "page_position", "subpage_position", "tab_position", "order_id", "id"
+  )
+  position_fields <- intersect(position_fields, names(presentations))
+  sort_columns <- unname(as.list(presentations[position_fields]))
+  ordered_rows <- do.call(order, sort_columns)
+  presentations <- presentations[ordered_rows, , drop = FALSE]
+  presentation_ids <- paste0("presentation_", presentations$id)
+
+  lapply(views, function(view) {
+    matches <- match(names(view$components), presentation_ids)
+    positions <- sort(matches[!is.na(matches)])
+    saved_view <- length(positions) > 0L
+
+    if (!saved_view) {
+      # Place a reviewed view alongside the presentation of its source rule.
+      rule_ids <- vapply(view$components, `[[`, character(1), "rule_id")
+      positions <- which(presentations$process_rule_id %in% rule_ids)
+    }
+    if (!length(positions)) {
+      return(view)
+    }
+
+    source <- presentations[positions[[1L]], , drop = FALSE]
+    view$navigation_page <- source$page[[1L]]
+    view$navigation_order <- positions[[1L]]
+
+    if (!saved_view) {
+      view$navigation_label <- sub("^.*? / ", "", view$title, perl = TRUE)
+    } else {
+      tab <- trimws(source$tab[[1L]])
+      view$navigation_label <- if (!nzchar(tab)) view$title else tab
+      if (tolower(tab) == "header") {
+        view$navigation_label <- "Summary"
+        view$headline <- TRUE
+      }
+      same_tab <- presentations$page == source$page[[1L]] &
+        presentations$tab == source$tab[[1L]]
+      if (length(unique(presentations$subpage[same_tab])) > 1L) {
+        view$navigation_label <- paste(
+          source$subpage[[1L]], view$navigation_label, sep = " / "
+        )
+      }
+      view$components <- view$components[order(matches)]
+    }
+    view
+  })
+}
+```
+
+```{r tests-compile_ui_controls}
+test_that("configured UI conditions require a resolvable parent in the tab", {
+  layout <- data.frame(
+    page = "Report", subpage = "Report", menu_id = "report", tab = "Summary",
+    constructor = c("selectInput", "selectInput", "plotOutput"),
+    role = c("input", "input", "plot"),
+    widget_id = c("parent", "child", "chart"), label = c("Form", "X", "Chart"),
+    width = "", condition = c("", "input.parent == 'A'", ""),
+    order = 1:3, binding = c("choice", "x", ""),
+    choices = c("A|B", "example", ""), selected = "", targets = ""
+  )
+  controls <- compile_ui_controls(validate_ui_rules(layout))
+  expect_identical(controls$child$targets, "card_chart")
+  expect_identical(controls$child$dependency$parent, "parent")
+
+  layout$condition[2L] <- "input.unknown == 'A'"
+  expect_error(compile_ui_controls(validate_ui_rules(layout)),
+               class = "chain_metadata_error")
+  layout$condition[2L] <- "input.parent > 1"
+  expect_error(validate_ui_rules(layout), "supported equality condition")
+})
+```

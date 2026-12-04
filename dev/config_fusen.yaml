@@ -1,0 +1,195 @@
+flat_dashboard_spec.Rmd:
+  path: dev/metadata/flat_dashboard_spec.Rmd
+  state: active
+  R: R/dashboard_spec.R
+  tests: tests/testthat/test-dashboard_spec.R
+  vignettes: []
+  inflate:
+    flat_file: dev/metadata/flat_dashboard_spec.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_data_quality.Rmd:
+  path: dev/quality/flat_data_quality.Rmd
+  state: active
+  R: R/data_quality.R
+  tests: tests/testthat/test-data_quality.R
+  vignettes: []
+  inflate:
+    flat_file: dev/quality/flat_data_quality.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_layout.Rmd:
+  path: dev/layout/flat_layout.Rmd
+  state: active
+  R: R/layout.R
+  tests: tests/testthat/test-layout.R
+  vignettes: []
+  inflate:
+    flat_file: dev/layout/flat_layout.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_legacy_rules.Rmd:
+  path: dev/metadata/flat_legacy_rules.Rmd
+  state: active
+  R: R/legacy_rules.R
+  tests: tests/testthat/test-legacy_rules.R
+  vignettes: []
+  inflate:
+    flat_file: dev/metadata/flat_legacy_rules.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_query_repository.Rmd:
+  path: dev/repositories/flat_query_repository.Rmd
+  state: active
+  R: R/query_repository.R
+  tests: tests/testthat/test-query_repository.R
+  vignettes: []
+  inflate:
+    flat_file: dev/repositories/flat_query_repository.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_query_settings.Rmd:
+  path: dev/quality/flat_query_settings.Rmd
+  state: active
+  R: R/query_settings.R
+  tests: tests/testthat/test-query_settings.R
+  vignettes: []
+  inflate:
+    flat_file: dev/quality/flat_query_settings.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_reports.Rmd:
+  path: dev/reporting/flat_reports.Rmd
+  state: active
+  R: R/reports.R
+  tests: tests/testthat/test-reports.R
+  vignettes: []
+  inflate:
+    flat_file: dev/reporting/flat_reports.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_rule_engine.Rmd:
+  path: dev/rules/flat_rule_engine.Rmd
+  state: active
+  R: R/rule_engine.R
+  tests: tests/testthat/test-rule_engine.R
+  vignettes: []
+  inflate:
+    flat_file: dev/rules/flat_rule_engine.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_rule_inputs.Rmd:
+  path: dev/rules/flat_rule_inputs.Rmd
+  state: active
+  R: R/rule_inputs.R
+  tests: tests/testthat/test-rule_inputs.R
+  vignettes: []
+  inflate:
+    flat_file: dev/rules/flat_rule_inputs.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_rule_repository.Rmd:
+  path: dev/repositories/flat_rule_repository.Rmd
+  state: active
+  R: R/rule_repository.R
+  tests: tests/testthat/test-rule_repository.R
+  vignettes: []
+  inflate:
+    flat_file: dev/repositories/flat_rule_repository.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_study_monitoring.Rmd:
+  path: dev/study_monitoring/flat_study_monitoring.Rmd
+  state: active
+  R: R/study_monitoring.R
+  tests: tests/testthat/test-study_monitoring.R
+  vignettes: []
+  inflate:
+    flat_file: dev/study_monitoring/flat_study_monitoring.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_usage.Rmd:
+  path: dev/usage/flat_usage.Rmd
+  state: active
+  R: R/usage.R
+  tests: tests/testthat/test-usage.R
+  vignettes: []
+  inflate:
+    flat_file: dev/usage/flat_usage.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_visit_worklists.Rmd:
+  path: dev/events/flat_visit_worklists.Rmd
+  state: active
+  R: R/visit_worklists.R
+  tests: tests/testthat/test-visit_worklists.R
+  vignettes: []
+  inflate:
+    flat_file: dev/events/flat_visit_worklists.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false

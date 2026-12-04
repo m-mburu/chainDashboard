@@ -1,0 +1,220 @@
+---
+title: "Usage summaries from validated events"
+output: html_document
+---
+
+Usage events are approved opaque records collected by the app: one row is
+one event the app decided to log, such as a view being opened or a
+download being requested. The app owns collection and the storage that
+holds the events. This flat turns a selected period of those events into
+counts for a usage report.
+
+Each event ID is counted once. Distinct sessions and distinct actions are
+counted per requested group; repeated events must not inflate either
+measure. A `session_id` identifies one app session, not a person: the
+summary reports activity, not individual staff.
+
+```{r function-stop_usage_error}
+utils::globalVariables(c(
+  ".", ".N", ":=", "action", "action_key", "session_id"
+))
+
+#' Signal invalid usage inputs
+#' @param message A safe message identifying the usage problem.
+#' @return Signals a `chain_usage_error`.
+#' @filename usage
+#' @noRd
+stop_usage_error <- function(message) {
+  stop(errorCondition(message, class = "chain_usage_error"))
+}
+```
+
+## summarise_dashboard_usage
+
+```{r function-summarise_dashboard_usage}
+# Fusen needs the @export text to keep this internal help page.
+#' Summarise approved usage events by project and view
+#'
+#' Use this to report how often an approved project or view was used in a
+#' period. The caller supplies the events already filtered to authorised
+#' users and projects. The result is a small table for a usage report or
+#' dashboard card, not a participant-level dataset.
+#'
+#' @param events Data frame with unique `event_id`, non-blank `project_id`,
+#'   `view_id`, `action` and `session_id`, and a Date or POSIXct
+#'   `event_time`. Approved usage events contain opaque identifiers only.
+#' @param reporting_period Named list with inclusive `start_date` and
+#'   `end_date` Dates and optional `group_by`, defaulting to
+#'   `c("project_id", "view_id")`. Optional `actions` restricts the actions.
+#' @return A data.table with one row per requested group, ordered by the
+#'   group columns. It contains `distinct_sessions`, `distinct_actions` and
+#'   `events`. `distinct_actions` counts distinct `(session_id, action)`
+#'   pairs so repeated actions within one session are not inflated. A group
+#'   appears only when it has at least one event in the period, so a view
+#'   with no use is absent rather than reported as zero.
+#' @details Duplicate event IDs, missing values, invalid dates or a reversed
+#'   period raise `chain_usage_error`. The input is not modified. An empty
+#'   matching period returns a zero-row summary with the same group and
+#'   count columns, which lets a report print an empty state.
+#' @export
+#' @filename usage
+summarise_dashboard_usage <- function(events, reporting_period) {
+  required_fields <- c(
+    "event_id", "project_id", "view_id", "action", "session_id", "event_time"
+  )
+  if (!is.data.frame(events) || anyDuplicated(names(events)) > 0L ||
+      !all(required_fields %in% names(events))) {
+    stop_usage_error("Usage events are missing required fields.")
+  }
+  # A repeated event ID means the same event arrived twice, for example
+  # after a retry. Counting it twice would inflate the event total.
+  event_ids <- events[["event_id"]]
+  if (anyNA(event_ids) || anyDuplicated(as.character(event_ids)) > 0L) {
+    stop_usage_error("Usage event IDs must be present and unique.")
+  }
+  for (field in setdiff(required_fields, "event_time")) {
+    values <- events[[field]]
+    if (!is.character(values) || anyNA(values) ||
+        any(!nzchar(trimws(values)))) {
+      stop_usage_error(paste("Usage", field, "values must be non-blank text."))
+    }
+  }
+  event_times <- events[["event_time"]]
+  if (!inherits(event_times, "Date") && !inherits(event_times, "POSIXt")) {
+    stop_usage_error("Usage event times must be Dates or timestamps.")
+  }
+  # Compare calendar dates so a timestamp anywhere during the end date
+  # still counts as inside the inclusive period.
+  event_dates <- as.Date(event_times)
+
+  if (!is.list(reporting_period) || is.data.frame(reporting_period)) {
+    stop_usage_error("Supply a usage reporting period list.")
+  }
+  start_date <- reporting_period[["start_date"]]
+  end_date <- reporting_period[["end_date"]]
+  if (!inherits(start_date, "Date") || !inherits(end_date, "Date") ||
+      length(start_date) != 1L || length(end_date) != 1L ||
+      !is.finite(start_date) || !is.finite(end_date) ||
+      start_date > end_date) {
+    stop_usage_error("The reporting period needs two ordered Dates.")
+  }
+  group_by <- reporting_period[["group_by"]]
+  if (is.null(group_by)) {
+    group_by <- c("project_id", "view_id")
+  }
+  if (!is.character(group_by) || length(group_by) == 0L ||
+      anyNA(group_by) || anyDuplicated(group_by) > 0L ||
+      any(!group_by %in% required_fields)) {
+    stop_usage_error("Usage groups must name available event fields.")
+  }
+  requested_actions <- reporting_period[["actions"]]
+  if (!is.null(requested_actions) &&
+      (!is.character(requested_actions) || anyNA(requested_actions) ||
+         any(!nzchar(trimws(requested_actions))))) {
+    stop_usage_error("Requested usage actions must be valid names.")
+  }
+
+  selected <- data.table::as.data.table(events)
+  keep <- !is.na(event_dates) &
+    event_dates >= start_date & event_dates <= end_date
+  if (!is.null(requested_actions)) {
+    keep <- keep & selected$action %in% requested_actions
+  }
+  selected <- selected[keep]
+
+  # Return an empty summary with the same columns as a populated one so a
+  # report or download does not need a separate empty shape.
+  if (nrow(selected) == 0L) {
+    empty <- data.table::as.data.table(
+      stats::setNames(
+        lapply(group_by, function(field) character()),
+        group_by
+      )
+    )
+    empty[, `:=`(
+      distinct_sessions = integer(), distinct_actions = integer(),
+      events = integer()
+    )]
+    return(empty)
+  }
+
+  # Repeated actions within one session count once for that session. The
+  # pair key is built from the two identifiers with a separator that cannot
+  # occur inside either value.
+  selected[, action_key := paste(session_id, action, sep = "\r")]
+
+  # `uniqueN()` counts distinct values within each group, while `.N` counts
+  # the selected event rows. A group is a project and view unless the
+  # caller asked for another grouping.
+  summary <- selected[
+    ,
+    .(
+      distinct_sessions = data.table::uniqueN(session_id),
+      distinct_actions = data.table::uniqueN(action_key),
+      events = .N
+    ),
+    by = group_by
+  ]
+  data.table::setorderv(summary, group_by)
+  summary
+}
+```
+
+```{r examples-summarise_dashboard_usage}
+usage_events <- data.frame(
+  event_id = c("e1", "e2", "e3"),
+  project_id = "study_a",
+  view_id = c("overview", "overview", "follow_up"),
+  action = c("view_opened", "view_opened", "export_generated"),
+  session_id = c("session_1", "session_1", "session_2"),
+  event_time = as.Date(c("2026-11-02", "2026-11-03", "2026-11-04"))
+)
+summarise_dashboard_usage(
+  usage_events,
+  list(start_date = as.Date("2026-11-01"),
+       end_date = as.Date("2026-11-30"))
+)
+```
+
+The `overview` group has two events from `session_1`, one open and one
+export, so it reports one session, two session-action pairs and two events.
+It appears after `follow_up` because groups are ordered alphabetically. The
+second opening in the test fixture below, also from `session_1`, does not
+raise the session count.
+
+```{r tests-summarise_dashboard_usage}
+testthat::test_that("usage counts distinct sessions and actions", {
+  events <- data.frame(
+    event_id = c("e1", "e2", "e3", "e4"),
+    project_id = "study_a",
+    view_id = c("overview", "overview", "overview", "follow_up"),
+    action = c(
+      "view_opened", "view_opened", "export_generated", "view_opened"
+    ),
+    session_id = c("session_1", "session_1", "session_1", "session_2"),
+    event_time = as.Date("2026-11-02") + 0:3
+  )
+  before <- data.frame(events)
+  period <- list(
+    start_date = as.Date("2026-11-01"), end_date = as.Date("2026-11-30")
+  )
+  result <- summarise_dashboard_usage(events, period)
+
+  testthat::expect_identical(result$view_id, c("follow_up", "overview"))
+  testthat::expect_identical(result$distinct_sessions, c(1L, 1L))
+  testthat::expect_identical(result$distinct_actions, c(1L, 2L))
+  testthat::expect_identical(result$events, c(1L, 3L))
+  testthat::expect_identical(events, before)
+
+  duplicate <- rbind(events, events[1L, ])
+  testthat::expect_error(
+    summarise_dashboard_usage(duplicate, period),
+    "unique", class = "chain_usage_error"
+  )
+  empty <- summarise_dashboard_usage(events, list(
+    start_date = as.Date("2026-12-01"), end_date = as.Date("2026-12-31")
+  ))
+  testthat::expect_equal(nrow(empty), 0L)
+  testthat::expect_true(all(c("distinct_sessions", "events") %in% names(empty)))
+})
+```

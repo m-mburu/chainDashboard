@@ -1,0 +1,36 @@
+---
+title: "chainDashboard development checks"
+output: html_document
+---
+
+Run these commands from the package root. Make function changes in the
+owning Fusen flat and commit the regenerated package files with the source.
+
+## Regenerate after changing a flat
+
+```{r development-regenerate, eval=FALSE}
+# Regenerate the R files, documentation and tests owned by the flats.
+fusen::inflate_all(check = FALSE, document = TRUE)
+```
+
+## Run R CMD check locally
+
+```{r development-check, eval=FALSE}
+# Check the built package, including its examples, help and tests.
+rcmdcheck::rcmdcheck(
+  args = c("--no-manual", "--as-cran"),
+  error_on = "warning"
+)
+```
+
+## Set up the standard GitHub check
+
+```{r development-github-check, eval=FALSE}
+# Run once to install the standard workflow in .github/workflows.
+usethis::use_github_action("check-standard", ref = "v2", badge = FALSE)
+```
+
+GitHub Actions runs the checked-in workflow on pushes to the default
+branch and on pull requests. It checks the current R release on Linux,
+macOS and Windows, and checks R-devel and the previous R release on Linux.
+Open the repository's Actions tab to see each job's result.

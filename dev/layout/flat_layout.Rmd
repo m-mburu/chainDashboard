@@ -1,0 +1,745 @@
+---
+title: "Layout constraints, candidates and scoring"
+output: html_document
+---
+
+A layout is a set of integer grid rectangles keyed by stable component ID.
+Validation, generation and scoring use the same component identity and
+profile bounds. Browser measurements arrive in CSS pixels; missing metrics
+remain missing rather than becoming zero.
+
+A grid rectangle is measured in whole cells, with `x` and `y` the distance
+from the top-left corner and `width` and `height` the number of cells the
+component occupies. The caller decides the grid size from the presentation
+profile. A component ID is the same stable ID used by the compiled dashboard
+and by the browser measurement, so a validation result, a generated
+candidate and a score all describe the same card.
+
+Two ideas keep the results interpretable:
+
+- A component can overlap another only when the layout profile explicitly
+  allows both to overlap. Overlap is otherwise a placement failure.
+- A missing browser measurement is unknown. It is not treated as zero,
+  because zero would look like a perfect measurement and hide a card the
+  browser could not measure.
+
+```{r function-stop_layout_error}
+utils::globalVariables(c(".", ".N", ":=", "N", "component_id", "x", "y"))
+
+#' Signal invalid layout inputs
+#' @param message A safe message identifying the layout problem.
+#' @return Signals a `chain_layout_error`.
+#' @filename layout
+#' @noRd
+stop_layout_error <- function(message) {
+  stop(errorCondition(message, class = "chain_layout_error"))
+}
+```
+
+## Shared layout helpers
+
+```{r function-layout_rectangles}
+#' Validate and copy a layout rectangle table
+#'
+#' Use this inside the layout functions before any placement check. It
+#' converts a supplied layout into whole integer cells, so a fractional or
+#' negative rectangle cannot reach the overlap and scoring code. The result
+#' is a copy; the caller's table is not modified.
+#'
+#' @param layout Data frame with `component_id` and integer `x`, `y`, `width`
+#'   and `height` in grid cells.
+#' @param argument Name used in an error message.
+#' @return A data.table of rectangles in input order, with `component_id` as
+#'   character and the four coordinates as integers.
+#' @details Missing columns, duplicate component IDs, non-whole or
+#'   non-positive sizes and negative positions raise `chain_layout_error`.
+#' @filename layout
+#' @noRd
+layout_rectangles <- function(layout, argument = "layout") {
+  required <- c("component_id", "x", "y", "width", "height")
+  if (!is.data.frame(layout) || anyDuplicated(names(layout)) > 0L ||
+      !all(required %in% names(layout))) {
+    stop_layout_error(paste(
+      argument, "needs component_id, x, y, width and height."
+    ))
+  }
+  # Keep only the geometry columns so a caller's extra presentation fields
+  # cannot change the placement checks.
+  rectangles <- data.table::as.data.table(layout)[, required, with = FALSE]
+  rectangles[, component_id := as.character(component_id)]
+  if (anyNA(rectangles$component_id) ||
+      any(!nzchar(trimws(rectangles$component_id))) ||
+      anyDuplicated(rectangles$component_id) > 0L) {
+    stop_layout_error(paste(argument, "needs unique component IDs."))
+  }
+  # Grid placement is in whole cells. Rejecting fractions here stops a
+  # half-cell rectangle from making overlap and bounds checks ambiguous.
+  numeric_fields <- c("x", "y", "width", "height")
+  for (field in numeric_fields) {
+    values <- rectangles[[field]]
+    if (!is.numeric(values) || anyNA(values) || any(!is.finite(values)) ||
+        any(values != floor(values))) {
+      stop_layout_error(paste(argument, "coordinates must be whole numbers."))
+    }
+    data.table::set(rectangles, j = field, value = as.integer(values))
+  }
+  if (any(rectangles$x < 0L) || any(rectangles$y < 0L) ||
+      any(rectangles$width <= 0L) || any(rectangles$height <= 0L)) {
+    stop_layout_error(paste(
+      argument, "needs positive sizes at non-negative positions."
+    ))
+  }
+  rectangles
+}
+```
+
+```{r function-layout_overlaps}
+#' Find overlapping rectangle pairs
+#'
+#' Use this to list pairs of components whose grid rectangles intersect. A
+#' pair is listed once, with the component that appears earlier in the layout
+#' as `component_id`. The caller decides whether an overlap is allowed for
+#' that pair.
+#'
+#' @param rectangles A validated rectangle table.
+#' @return A data.table of `component_id` and `overlaps_with`, or zero rows
+#'   with both character columns when nothing overlaps.
+#' @filename layout
+#' @noRd
+layout_overlaps <- function(rectangles) {
+  empty_overlaps <- data.table::data.table(
+    component_id = character(), overlaps_with = character()
+  )
+  count <- nrow(rectangles)
+  if (count < 2L) {
+    return(empty_overlaps)
+  }
+  # Compare each rectangle only with the ones after it, so a pair is never
+  # reported twice in opposite directions.
+  intersections <- lapply(seq_len(count - 1L), function(first) {
+    later <- seq.int(first + 1L, count)
+    # Edges that merely touch are not an overlap: a rectangle starting where
+    # another ends is adjacent, not on top of it.
+    x_overlap <- rectangles$x[[first]] <
+      rectangles$x[later] + rectangles$width[later] &
+      rectangles$x[later] <
+        rectangles$x[[first]] + rectangles$width[[first]]
+    y_overlap <- rectangles$y[[first]] <
+      rectangles$y[later] + rectangles$height[later] &
+      rectangles$y[later] <
+        rectangles$y[[first]] + rectangles$height[[first]]
+    overlap <- later[x_overlap & y_overlap]
+    if (length(overlap) == 0L) {
+      return(NULL)
+    }
+    data.table::data.table(
+      component_id = rectangles$component_id[[first]],
+      overlaps_with = rectangles$component_id[overlap]
+    )
+  })
+  intersections <- Filter(Negate(is.null), intersections)
+  if (length(intersections) == 0L) {
+    return(empty_overlaps)
+  }
+  data.table::rbindlist(intersections)
+}
+```
+
+## validate_layout
+
+```{r function-validate_layout}
+# Fusen needs the @export text here to keep this internal help page.
+#' Check a candidate against dashboard constraints
+#'
+#' Use this before showing a layout, so a reader is not given cards that run
+#' off the grid, collide or are missing. The caller supplies the rectangles
+#' and the profile constraints for the current screen size. The result lists
+#' every reason a data manager or developer would need to fix the layout.
+#'
+#' @param layout Data frame with unique `component_id` and integer `x`, `y`,
+#'   `width` and `height` grid cells.
+#' @param constraints Named list with optional `columns` and `rows` grid
+#'   bounds, optional `required_components` character IDs and optional
+#'   `component_constraints` data frame with `component_id`, `min_width`,
+#'   `min_height` and `allow_overlap`.
+#' @return A `chain_layout_validation` list with `valid`, `reasons` and
+#'   `overlaps`. Every reason is actionable; overlap pairs are also returned
+#'   separately. Missing required components, out-of-bounds rectangles,
+#'   duplicate positions and disallowed overlaps fail validation.
+#' @details Invalid input types raise `chain_layout_error`. Empty layouts
+#'   remain valid only when no components are required. An overlap is
+#'   permitted only when both components are marked `allow_overlap = TRUE`;
+#'   one permitted component over another is still a failure.
+#' @export
+#' @filename layout
+validate_layout <- function(layout, constraints) {
+  rectangles <- layout_rectangles(layout)
+  if (!is.list(constraints) || is.data.frame(constraints)) {
+    stop_layout_error("Supply a layout constraint list.")
+  }
+  columns <- constraints[["columns"]]
+  rows <- constraints[["rows"]]
+  # A bound is the number of usable cells. A zero or fractional bound could
+  # not contain any whole-cell component, so it is rejected as input.
+  for (bound in list(columns, rows)) {
+    if (!is.null(bound) && (!is.numeric(bound) || length(bound) != 1L ||
+        !is.finite(bound) || bound <= 0 || bound != floor(bound))) {
+      stop_layout_error("Grid bounds must be positive whole numbers.")
+    }
+  }
+  required <- constraints[["required_components"]]
+  if (!is.null(required) && (!is.character(required) ||
+      anyNA(required) || any(!nzchar(trimws(required))) ||
+      anyDuplicated(required) > 0L)) {
+    stop_layout_error("Required components must be unique IDs.")
+  }
+
+  reasons <- character(0)
+  missing_components <- setdiff(required, rectangles$component_id)
+  if (length(missing_components) > 0L) {
+    reasons <- c(reasons, paste(
+      "Missing required components:",
+      paste(missing_components, collapse = ", ")
+    ))
+  }
+  # A rectangle reaches the grid edge when its far edge equals the bound, so
+  # only an edge beyond the bound is outside the grid.
+  if (!is.null(columns)) {
+    outside <- rectangles$x + rectangles$width > columns
+    if (any(outside)) {
+      reasons <- c(reasons, paste(
+        "Outside the grid width:",
+        paste(rectangles$component_id[outside], collapse = ", ")
+      ))
+    }
+  }
+  if (!is.null(rows)) {
+    outside <- rectangles$y + rectangles$height > rows
+    if (any(outside)) {
+      reasons <- c(reasons, paste(
+        "Outside the grid height:",
+        paste(rectangles$component_id[outside], collapse = ", ")
+      ))
+    }
+  }
+
+  # Two components at one top-left cell may still not overlap if their sizes
+  # differ, so this check names the shared origin separately for clarity.
+  positions <- rectangles[, .N, by = .(x, y)]
+  if (nrow(positions[N > 1L]) > 0L) {
+    reasons <- c(reasons, "Two components share a grid position.")
+  }
+
+  overlaps <- layout_overlaps(rectangles)
+  component_constraints <- constraints[["component_constraints"]]
+  if (!is.null(component_constraints)) {
+    if (!is.data.frame(component_constraints) ||
+        !all(c("component_id", "allow_overlap") %in%
+             names(component_constraints))) {
+      stop_layout_error(
+        "Component constraints need component_id and allow_overlap."
+      )
+    }
+  }
+  # Only an approved pair is exempt. A pair with one approved side is still
+  # disallowed unless both are approved.
+  disallowed <- overlaps
+  if (nrow(overlaps) > 0L && !is.null(component_constraints)) {
+    allowed <- as.character(component_constraints$component_id[
+      component_constraints$allow_overlap %in% TRUE
+    ])
+    keep <- !(overlaps$component_id %in% allowed &
+                overlaps$overlaps_with %in% allowed)
+    disallowed <- overlaps[keep]
+  }
+  if (nrow(disallowed) > 0L) {
+    reasons <- c(reasons, paste(
+      "Components overlap without approval:",
+      paste(unique(c(disallowed$component_id, disallowed$overlaps_with)),
+            collapse = ", ")
+    ))
+  }
+
+  # Minimum sizes apply only to components present in the layout. A
+  # constraint for an absent component is not itself a failure, because the
+  # missing-component check already covers required ones.
+  if (!is.null(component_constraints) && nrow(component_constraints) > 0L) {
+    for (position in seq_len(nrow(component_constraints))) {
+      constraint <- component_constraints[position, , drop = FALSE]
+      component_id <- as.character(constraint$component_id[[1L]])
+      rectangle_row <- which(rectangles$component_id == component_id)
+      if (length(rectangle_row) == 0L) {
+        next
+      }
+      minimum_width <- constraint[["min_width"]]
+      minimum_height <- constraint[["min_height"]]
+      if (!is.null(minimum_width) && !is.na(minimum_width) &&
+          rectangles$width[[rectangle_row]] < minimum_width) {
+        reasons <- c(reasons, paste(
+          component_id, "is narrower than its minimum."
+        ))
+      }
+      if (!is.null(minimum_height) && !is.na(minimum_height) &&
+          rectangles$height[[rectangle_row]] < minimum_height) {
+        reasons <- c(reasons, paste(
+          component_id, "is shorter than its minimum."
+        ))
+      }
+    }
+  }
+
+  structure(
+    list(
+      valid = length(reasons) == 0L,
+      reasons = reasons,
+      overlaps = overlaps
+    ),
+    class = c("chain_layout_validation", "list")
+  )
+}
+```
+
+```{r examples-validate_layout}
+candidate_layout <- data.frame(
+  component_id = c("kpi", "trend"),
+  x = c(0L, 0L), y = c(0L, 2L), width = c(4L, 12L), height = c(2L, 6L)
+)
+validate_layout(
+  candidate_layout,
+  list(columns = 12L, rows = 8L, required_components = c("kpi", "trend"))
+)
+```
+
+The KPI occupies the top four cells and the trend chart fills the next six
+rows across all twelve columns. They touch at row 2 but do not overlap, and
+the chart's lower edge is exactly row 8, so the layout is valid.
+
+```{r tests-validate_layout}
+testthat::test_that("layout validation reports placement and identity failures", {
+  valid <- data.frame(
+    component_id = c("kpi", "trend"),
+    x = c(0L, 0L), y = c(0L, 2L), width = c(4L, 12L), height = c(2L, 6L)
+  )
+  constraints <- list(
+    columns = 12L, rows = 8L, required_components = c("kpi", "trend"),
+    component_constraints = data.frame(
+      component_id = "trend", min_width = 8L, min_height = 4L,
+      allow_overlap = FALSE
+    )
+  )
+  result <- validate_layout(valid, constraints)
+  testthat::expect_true(result$valid)
+  testthat::expect_length(result$reasons, 0L)
+
+  overlap <- valid
+  overlap$y[[2L]] <- 1L
+  result <- validate_layout(overlap, constraints)
+  testthat::expect_false(result$valid)
+  testthat::expect_match(paste(result$reasons, collapse = " "), "overlap")
+  testthat::expect_equal(nrow(result$overlaps), 1L)
+
+  missing <- valid[1L, ]
+  testthat::expect_match(
+    paste(validate_layout(missing, constraints)$reasons, collapse = " "),
+    "Missing required"
+  )
+  outside <- valid
+  outside$width[[2L]] <- 13L
+  testthat::expect_match(
+    paste(validate_layout(outside, constraints)$reasons, collapse = " "),
+    "width"
+  )
+  too_small <- valid
+  too_small$width[[2L]] <- 6L
+  testthat::expect_match(
+    paste(validate_layout(too_small, constraints)$reasons, collapse = " "),
+    "narrower"
+  )
+  duplicated <- rbind(valid[1L, ], valid[1L, ])
+  duplicated$component_id[[2L]] <- "other"
+  testthat::expect_match(
+    paste(validate_layout(duplicated, list())$reasons, collapse = " "),
+    "share a grid position"
+  )
+  testthat::expect_error(
+    validate_layout(valid, NULL), class = "chain_layout_error"
+  )
+})
+```
+
+## generate_candidates
+
+```{r function-generate_candidates}
+# Fusen needs the @export text here to keep this internal help page.
+#' Generate a bounded set of layout candidates
+#'
+#' Use this to offer a few alternative placements for a view before a profile
+#' or screen size is chosen. The caller supplies the components and the grid.
+#' Each candidate is a complete layout with its validation result, so a
+#' caller can show only the valid ones or explain why the others failed.
+#'
+#' @param components Ordered component records with `id` and optional
+#'   `min_width`, `min_height` and `priority`. Priority `"critical"` is
+#'   placed first.
+#' @param constraints Named list with `columns` and `rows` grid bounds and an
+#'   optional `max_candidates` budget, defaulting to 4.
+#' @return A deterministically ordered `chain_layout_candidates` list of
+#'   `chain_layout_candidate` entries. Each entry contains a `layout`
+#'   data.table and its validation result. Repeated calls with identical
+#'   inputs produce identical candidates.
+#' @details Generation is a deterministic shelf packing: critical components
+#'   first, then input order. A component without a minimum width takes the
+#'   candidate's unit width; without a minimum height it takes two rows.
+#'   Invalid components or impossible bounds raise `chain_layout_error`.
+#'   The budget is limited to 20 candidates and a single-column fallback is
+#'   included when it fits the budget.
+#'
+#'   Candidates are not guaranteed to be valid. A component wider than the
+#'   grid is clamped to the grid width, and a layout that still fails the
+#'   profile is returned with its reasons rather than dropped.
+#' @export
+#' @filename layout
+generate_candidates <- function(components, constraints) {
+  if (!is.list(components) || is.data.frame(components) ||
+      length(components) == 0L) {
+    stop_layout_error("Supply at least one dashboard component.")
+  }
+  component_ids <- vapply(components, function(component) {
+    id <- component[["id"]]
+    if (!is.character(id) || length(id) != 1L || is.na(id) ||
+        !nzchar(trimws(id))) {
+      stop_layout_error("Each component needs one stable ID.")
+    }
+    as.character(id)
+  }, character(1))
+  if (anyDuplicated(component_ids) > 0L) {
+    stop_layout_error("Component IDs must be unique.")
+  }
+  columns <- constraints[["columns"]]
+  rows <- constraints[["rows"]]
+  max_candidates <- constraints[["max_candidates"]]
+  if (is.null(max_candidates)) {
+    max_candidates <- 4L
+  }
+  if (!is.numeric(columns) || !is.numeric(rows) ||
+      length(columns) != 1L || length(rows) != 1L ||
+      !is.finite(columns) || !is.finite(rows) ||
+      columns <= 0 || rows <= 0 ||
+      columns != floor(columns) || rows != floor(rows) ||
+      !is.numeric(max_candidates) || length(max_candidates) != 1L ||
+      !is.finite(max_candidates) || max_candidates < 1L ||
+      max_candidates != floor(max_candidates) || max_candidates > 20L) {
+    stop_layout_error(
+      "Supply whole grid bounds and a candidate budget up to 20."
+    )
+  }
+  columns <- as.integer(columns)
+  max_candidates <- as.integer(max_candidates)
+
+  # Critical components move to the front while everything else keeps input
+  # order. That is why two runs with the same list give the same candidates.
+  priorities <- vapply(components, function(component) {
+    priority <- component[["priority"]]
+    if (is.null(priority)) "" else as.character(priority)[[1L]]
+  }, character(1))
+  order_index <- order(priorities != "critical", seq_along(components))
+
+  # Shelf packing fills a row left to right. When the next component does not
+  # fit in the remaining width, it starts a new shelf below the tallest
+  # rectangle on the current shelf. `unit_width` changes how wide a
+  # component without a configured minimum becomes in each candidate.
+  build_shelf <- function(component_order, unit_width) {
+    x <- 0L
+    y <- 0L
+    shelf_height <- 0L
+    rectangles <- vector("list", length(component_order))
+    for (position in seq_along(component_order)) {
+      component <- components[[component_order[[position]]]]
+      width <- component[["min_width"]]
+      height <- component[["min_height"]]
+      if (is.null(width)) width <- unit_width
+      if (is.null(height)) height <- 2L
+      # Clamp to the grid so one over-wide component cannot make every
+      # candidate fail the width bound for the same avoidable reason.
+      width <- min(as.integer(width), columns)
+      height <- max(as.integer(height), 1L)
+      if (x + width > columns) {
+        x <- 0L
+        y <- y + shelf_height
+        shelf_height <- 0L
+      }
+      rectangles[[position]] <- data.table::data.table(
+        component_id = component_ids[[component_order[[position]]]],
+        x = x, y = y, width = width, height = height
+      )
+      x <- x + width
+      shelf_height <- max(shelf_height, height)
+    }
+    data.table::rbindlist(rectangles)
+  }
+
+  # The first two candidates differ only in how wide unconfigured
+  # components become. The third reverses equal-priority order, and the
+  # fourth gives every component a full-width row.
+  candidate_layouts <- list(
+    build_shelf(order_index, max(1L, columns %/% 2L)),
+    build_shelf(order_index, 1L)
+  )
+  if (max_candidates > 2L) {
+    by_priority <- order(priorities != "critical",
+                         rev(seq_along(components)))
+    candidate_layouts[[3L]] <- build_shelf(by_priority, columns)
+  }
+  if (max_candidates > 3L) {
+    candidate_layouts[[4L]] <- build_shelf(order_index, columns)
+  }
+  # Apply the caller's budget after building, so the order of candidates is
+  # stable and the same budget always keeps the same first layouts.
+  candidate_layouts <- candidate_layouts[seq_len(min(
+    max_candidates, length(candidate_layouts)
+  ))]
+
+  candidates <- lapply(candidate_layouts, function(layout) {
+    structure(
+      list(layout = layout, validation = validate_layout(layout, constraints)),
+      class = c("chain_layout_candidate", "list")
+    )
+  })
+  structure(candidates, class = c("chain_layout_candidates", "list"))
+}
+```
+
+```{r examples-generate_candidates}
+candidate_components <- list(
+  list(id = "kpi", priority = "critical", min_width = 4L, min_height = 2L),
+  list(id = "trend", min_width = 8L, min_height = 4L)
+)
+generate_candidates(
+  candidate_components,
+  list(columns = 12L, rows = 8L, max_candidates = 2L)
+)
+```
+
+```{r tests-generate_candidates}
+testthat::test_that("candidate generation is deterministic and bounded", {
+  components <- list(
+    list(id = "table", min_width = 12L, min_height = 6L),
+    list(id = "kpi", priority = "critical", min_width = 3L, min_height = 2L)
+  )
+  constraints <- list(columns = 12L, rows = 40L, max_candidates = 3L)
+  first <- generate_candidates(components, constraints)
+  second <- generate_candidates(components, constraints)
+
+  testthat::expect_length(first, 3L)
+  testthat::expect_identical(first, second)
+  testthat::expect_identical(
+    first[[1L]]$layout$component_id, c("kpi", "table")
+  )
+  for (candidate in first) {
+    testthat::expect_true(candidate$validation$valid)
+  }
+
+  testthat::expect_error(
+    generate_candidates(list(list(id = "a"), list(id = "a")), constraints),
+    class = "chain_layout_error"
+  )
+  testthat::expect_error(
+    generate_candidates(components, list(
+      columns = 12L, rows = 8L, max_candidates = 21L
+    )),
+    class = "chain_layout_error"
+  )
+})
+```
+
+## score_layout
+
+```{r function-score_layout}
+# Fusen needs the @export text here to keep this internal help page.
+#' Score measurements for a feasible layout
+#'
+#' Use this to compare layouts that already passed validation for one screen
+#' size. The caller supplies browser measurements in CSS pixels and the
+#' profile's scale for each one. The result is a single comparable score plus
+#' the individual penalties, so a poor score can be traced to the measurement
+#' that caused it.
+#'
+#' @param measurements Named numeric measurements for one layout and
+#'   viewport. Supported keys are `overflow_px`, `undersize_ratio`,
+#'   `crowding_ratio`, `aspect_deviation`, `time_to_ready_ms` and
+#'   `instability_ratio`. A missing key is unavailable, not zero.
+#' @param policy Named list with `limits` (the scale for each measurement),
+#'   optional `weights` (default 1 each) and optional `missing_penalty`
+#'   (default 1, added per unavailable measurement).
+#' @return A `chain_layout_score` list with `score` on the 0 to 1 scale,
+#'   `penalties` by measurement, `missing` measurement names and `complete`.
+#'   The score is the weighted normalised penalty sum plus the missing
+#'   penalty, divided by the total weight, capped at 1. Lower is better.
+#'   Unavailable measurements are excluded from the penalty sum and listed
+#'   in `missing`.
+#' @details Zero measurements remain zero penalties. Negative or
+#'   non-finite supplied measurements, unknown keys, invalid weights or
+#'   missing limits raise `chain_layout_error`.
+#'
+#'   Each measurement is divided by its limit, so a measurement at or above
+#'   its limit scores a full penalty of 1. A limit is therefore the worst
+#'   acceptable value, not the target. Only a measurement listed in `limits`
+#'   is scored. A listed measurement that is unavailable adds the missing
+#'   penalty instead of a zero penalty.
+#' @export
+#' @filename layout
+score_layout <- function(measurements, policy) {
+  supported <- c(
+    "overflow_px", "undersize_ratio", "crowding_ratio", "aspect_deviation",
+    "time_to_ready_ms", "instability_ratio"
+  )
+  if (!is.list(measurements) || is.data.frame(measurements) ||
+      is.null(names(measurements))) {
+    stop_layout_error("Supply named layout measurements.")
+  }
+  unknown <- setdiff(names(measurements), supported)
+  if (length(unknown) > 0L) {
+    stop_layout_error(paste(
+      "Unknown layout measurements:", paste(unknown, collapse = ", ")
+    ))
+  }
+  if (!is.list(policy) || is.data.frame(policy) ||
+      !is.list(policy[["limits"]]) || is.null(names(policy[["limits"]]))) {
+    stop_layout_error("Supply layout measurement limits.")
+  }
+  limits <- policy[["limits"]]
+  # The limit is a denominator, so it must be a positive finite number.
+  if (any(!names(limits) %in% supported) ||
+      any(!vapply(limits, function(value) {
+        is.numeric(value) && length(value) == 1L && is.finite(value) &&
+          value > 0
+      }, logical(1)))) {
+    stop_layout_error("Each measurement limit must be one positive number.")
+  }
+  # Unweighted measurements count once. Weights below one make a measurement
+  # matter less; zero removes it from the numerator and denominator.
+  weights <- policy[["weights"]]
+  if (is.null(weights)) {
+    weights <- as.list(stats::setNames(rep(1, length(limits)), names(limits)))
+  } else if (is.numeric(weights) && is.null(dim(weights)) &&
+             !is.null(names(weights))) {
+    weights <- as.list(weights)
+  }
+  if (!is.list(weights) || is.null(names(weights)) ||
+      any(!names(weights) %in% names(limits)) ||
+      any(!vapply(weights, function(value) {
+        is.numeric(value) && length(value) == 1L && is.finite(value) &&
+          value >= 0
+      }, logical(1)))) {
+    stop_layout_error("Layout weights must be non-negative numbers.")
+  }
+  missing_penalty <- policy[["missing_penalty"]]
+  if (is.null(missing_penalty)) {
+    missing_penalty <- 1
+  }
+  if (!is.numeric(missing_penalty) || length(missing_penalty) != 1L ||
+      !is.finite(missing_penalty) || missing_penalty < 0) {
+    stop_layout_error("The missing penalty must be non-negative.")
+  }
+
+  penalties <- numeric(0)
+  missing <- character(0)
+  for (name in names(limits)) {
+    value <- measurements[[name]]
+    if (is.null(value) || (length(value) == 1L && is.na(value))) {
+      missing <- c(missing, name)
+      next
+    }
+    if (!is.numeric(value) || length(value) != 1L ||
+        !is.finite(value) || value < 0) {
+      stop_layout_error(paste(
+        "The", name, "measurement must be non-negative."
+      ))
+    }
+    # Capping at 1 stops one very bad measurement from dominating a score
+    # that is meant to stay on a comparable 0 to 1 scale.
+    penalties[[name]] <- min(value / limits[[name]], 1)
+  }
+  # The denominator includes the weight of each available measurement plus
+  # the missing penalty for each unavailable one. A missing measurement
+  # therefore lowers the score without pretending the value was zero.
+  available_weights <- vapply(names(penalties), function(name) {
+    weight <- weights[[name]]
+    if (is.null(weight)) 1 else weight
+  }, numeric(1))
+  total_weight <- sum(available_weights) +
+    missing_penalty * length(missing)
+  weighted_penalty <- if (length(penalties) > 0L) {
+    sum(penalties * available_weights)
+  } else {
+    0
+  }
+  score <- if (total_weight > 0) {
+    min(
+      (weighted_penalty + missing_penalty * length(missing)) / total_weight,
+      1
+    )
+  } else {
+    0
+  }
+
+  structure(
+    list(
+      score = score,
+      penalties = penalties,
+      missing = missing,
+      complete = length(missing) == 0L
+    ),
+    class = c("chain_layout_score", "list")
+  )
+}
+```
+
+```{r examples-score_layout}
+score_layout(
+  list(overflow_px = 0, crowding_ratio = 0.2),
+  list(limits = list(
+    overflow_px = 40, crowding_ratio = 1, instability_ratio = 1
+  ))
+)
+```
+
+The layout did not overflow, so that penalty is 0. Its crowding ratio of 0.2
+against a limit of 1 is a penalty of 0.2. The instability measurement was
+never supplied, so it is listed in `missing` and adds the default missing
+penalty. The resulting score is 0.4 (0.2 of penalty and 1 of missing
+penalty divided by 3 of weight) and `complete` is FALSE, which tells a
+reader that the comparison rests on incomplete browser measurements.
+
+```{r tests-score_layout}
+testthat::test_that("layout scoring distinguishes zero from unavailable", {
+  policy <- list(
+    limits = list(
+      overflow_px = 40, crowding_ratio = 1, time_to_ready_ms = 2000
+    ),
+    weights = list(overflow_px = 1, crowding_ratio = 2, time_to_ready_ms = 1)
+  )
+  complete <- score_layout(
+    list(overflow_px = 0, crowding_ratio = 0.5, time_to_ready_ms = 1000),
+    policy
+  )
+  testthat::expect_true(complete$complete)
+  testthat::expect_equal(complete$score, 0.375)
+  testthat::expect_identical(complete$penalties[["overflow_px"]], 0)
+
+  incomplete <- score_layout(
+    list(overflow_px = 0, time_to_ready_ms = 1000), policy
+  )
+  testthat::expect_false(incomplete$complete)
+  testthat::expect_identical(incomplete$missing, "crowding_ratio")
+  testthat::expect_gt(incomplete$score, complete$score)
+
+  testthat::expect_error(
+    score_layout(list(overflow_px = -1), policy),
+    class = "chain_layout_error"
+  )
+  testthat::expect_error(
+    score_layout(list(unknown = 1), policy), class = "chain_layout_error"
+  )
+})
+```

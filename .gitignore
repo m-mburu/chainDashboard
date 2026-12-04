@@ -1,0 +1,17 @@
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+*.tar.gz
+*.Rcheck/
+
+.Renviron
+
+# Local study verification and migration notes
+/dev/guidance/dashboard-implementation-plan.md
+/dev/guidance/finish-chain-dashboard-prompt.md
+/dev/guidance/flat-file-commenting-prompt.md
+/dev/guidance/flat-file-configurable-defaults-prompt.md
+/dev/guidance/shared-dashboard-migration-prompt.md
+/dev/guidance/verification-record.md
+/dev/plans/report_scope_and_denominators.md
