@@ -172,6 +172,7 @@ prepare_query_table <- function(rows, links, statuses, policy) {
   result
 }
 
+# Fusen needs the @export text here to keep this internal help page.
 #' Validate and copy the selected data quality keys
 #'
 #' Build the matching keys for one input before a completeness or query join.
@@ -190,7 +191,6 @@ prepare_query_table <- function(rows, links, statuses, policy) {
 #'   `NA_character_`, which matches only another missing value. The input is
 #'   not modified.
 #'
-#' @noRd
 quality_key_table <- function(data, keys, argument,
                               nullable_keys = character()) {
   if (!is.data.frame(data) || anyDuplicated(names(data)) > 0L) {

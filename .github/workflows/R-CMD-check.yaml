@@ -41,8 +41,22 @@ jobs:
 
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          extra-packages: any::rcmdcheck
+          extra-packages: |
+            any::rcmdcheck
+            any::pkgload
+            any::rmarkdown
           needs: check
+
+      - name: Render README.Rmd
+        if: matrix.config.os == 'ubuntu-latest' && matrix.config.r == 'release'
+        shell: Rscript {0}
+        run: |
+          pkgload::load_all(export_all = FALSE)
+          rmarkdown::render("README.Rmd", quiet = TRUE)
+
+      - name: Verify committed README.md
+        if: matrix.config.os == 'ubuntu-latest' && matrix.config.r == 'release'
+        run: git diff --exit-code -- README.md
 
       - uses: r-lib/actions/check-r-package@v2
         with:

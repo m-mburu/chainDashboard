@@ -70,20 +70,23 @@ build_visit_worklist <- function(schedule, as_of) {
     "instance_id", "site", "event_id", "event_label", "is_expected", date_fields
   )
 
-  # Reject a malformed schedule before classification, so every status is
-  # derived from a complete row rather than from a partly filled one.
+  # Require each schedule field so every status uses the same inputs.
+  # The recorded-date column is required and can contain missing dates.
   if (!is.data.frame(schedule) || anyDuplicated(names(schedule)) > 0L ||
       !all(required_fields %in% names(schedule))) {
     stop_visit_error("The visit schedule is missing required fields.")
   }
-  # One row per visit instance is the unit of the worklist. A repeated ID
-  # would make two statuses for one visit and inflate later counts.
+  # One row is one expected attendance, so a participant scheduled for three
+  # events appears three times. A repeated `instance_id` would give one visit
+  # two statuses and count it twice, so the schedule is rejected.
   instance_ids <- schedule$instance_id
   if (!is.character(instance_ids) || anyNA(instance_ids) ||
       any(!nzchar(trimws(instance_ids))) || anyDuplicated(instance_ids) > 0L) {
     stop_visit_error("Visit instance IDs must be present and unique.")
   }
   text_fields <- c("site", "event_id", "event_label")
+  # Site and event labels identify rows in the summary and export. Require
+  # an event ID as well so visits with the same label stay separate.
   for (field in text_fields) {
     values <- schedule[[field]]
     if (!is.character(values) || anyNA(values) ||
@@ -96,28 +99,30 @@ build_visit_worklist <- function(schedule, as_of) {
     function(field) inherits(schedule[[field]], "Date"),
     logical(1)
   )
+  # Require Date columns for window comparisons and logical eligibility
+  # so unknown eligibility remains distinct from an excluded visit.
   if (!all(has_dates) || !is.logical(schedule$is_expected) ||
       !inherits(as_of, "Date") || length(as_of) != 1L || !is.finite(as_of)) {
     stop_visit_error("Use Date values and logical visit eligibility.")
   }
 
+  # Add status and reporting date to a copy for the worklist.
   visits <- data.table::as.data.table(schedule)
-  # A window is usable only when all three planned dates exist and are in
-  # order. A reversed or incomplete window cannot say when the visit was due,
-  # so the status becomes Unknown instead of guessing a due date.
+  # A usable window has all three planned dates in start, target, end order.
+  # A missing or reversed window gives an expected visit "Unknown" status.
   valid_window <- is.finite(visits$window_start) &
     is.finite(visits$target_date) & is.finite(visits$window_end) &
     visits$window_start <= visits$target_date &
     visits$target_date <= visits$window_end
-  # A recorded visit counts only when it happened on or before the
-  # reporting date. A later record is a future event in that snapshot.
+  # Count visits that took place on or before the reporting date. For a
+  # window ending on 30 April, a visit dated 1 May can first count as
+  # "Completed late" on 1 May.
   observed <- is.finite(visits$actual_date) & visits$actual_date <= as_of
 
-  # The order of these rules decides the status. An ineligible visit wins
-  # over any observation; an unknown window wins over every date rule. For
-  # a visit with no recorded date, the reporting date is compared with the
-  # window last, so the same window moves from Upcoming to Within window,
-  # Due today, then Overdue as the reporting date advances.
+  # The first matching rule sets the status. Exclude visits no longer
+  # expected even if they were attended, then handle unknown eligibility
+  # or unusable windows before classifying visits by date. An expected visit
+  # without a recorded attendance becomes overdue after its window closes.
   visit_status <- data.table::fcase(
     visits$is_expected %in% FALSE, "No longer expected",
     is.na(visits$is_expected) | !valid_window, "Unknown",
@@ -129,8 +134,8 @@ build_visit_worklist <- function(schedule, as_of) {
     as_of >= visits$window_start, "Within window",
     default = "Upcoming"
   )
-  # `status_as_of` records the snapshot each status describes, so an export
-  # opened later still shows which day it was produced for.
+  # Keep the reporting date on each row so the Follow-up view and its CSV
+  # show which day the statuses describe.
   visits[, `:=`(status = visit_status, status_as_of = as_of)]
   visits
 }
@@ -232,6 +237,9 @@ summarise_visit_worklist <- function(worklist, completed_statuses = c(
   required_fields <- c(
     "site", "event_id", "event_label", "is_expected", "status"
   )
+  # Only a classified worklist can be counted. A schedule straight from the
+  # extract has no `status` column, so the caller must run
+  # build_visit_worklist() first.
   if (!is.data.frame(worklist) || anyDuplicated(names(worklist)) > 0L ||
       !all(required_fields %in% names(worklist)) ||
       !is.logical(worklist$is_expected) || !is.character(worklist$status)) {
@@ -246,11 +254,10 @@ summarise_visit_worklist <- function(worklist, completed_statuses = c(
     stop_visit_error("Completed visit statuses must be non-blank text.")
   }
 
-  # Group by the event ID as well as its label: two events may share a
-  # display label but are different study events and must not be merged.
-  # Any recorded visit counts as completed, whatever part of the window it
-  # fell in. `is_expected %in% TRUE` drops NA, keeping unknown eligibility
-  # out of the expected total while `unknown_status` reports it separately.
+  # Count visit instances by site, event ID and label. The ID keeps events
+  # with the same label separate. Count only TRUE eligibility in the
+  # expected total. The unknown count includes visits with missing
+  # eligibility and expected visits with unusable windows.
   data.table::as.data.table(worklist)[
     ,
     .(

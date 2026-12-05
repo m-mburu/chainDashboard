@@ -23,7 +23,8 @@ stop_usage_error <- function(message) {
 #'
 #' @param events Data frame with unique `event_id`, non-blank `project_id`,
 #'   `view_id`, `action` and `session_id`, and a Date or POSIXct
-#'   `event_time`. Approved usage events contain opaque identifiers only.
+#'   `event_time`. Use opaque identifiers without carriage returns. Dates
+#'   from POSIXct timestamps are interpreted in UTC.
 #' @param reporting_period Named list with inclusive `start_date` and
 #'   `end_date` Dates and optional `group_by`, defaulting to
 #'   `c("project_id", "view_id")`. Optional `actions` restricts the actions.
@@ -33,8 +34,9 @@ stop_usage_error <- function(message) {
 #'   pairs so repeated actions within one session are not inflated. A group
 #'   appears only when it has at least one event in the period, so a view
 #'   with no use is absent rather than reported as zero.
-#' @details Duplicate event IDs, missing values, invalid dates or a reversed
-#'   period raise `chain_usage_error`. The input is not modified. An empty
+#' @details Duplicate or missing event IDs, missing group identifiers,
+#'   invalid date types or an invalid period raise `chain_usage_error`.
+#'   Events with missing times are left out of the period. An empty
 #'   matching period returns a zero-row summary with the same group and
 #'   count columns, which lets a report print an empty state.
 #' @export
@@ -78,8 +80,8 @@ summarise_dashboard_usage <- function(events, reporting_period) {
   if (!inherits(event_times, "Date") && !inherits(event_times, "POSIXt")) {
     stop_usage_error("Usage event times must be Dates or timestamps.")
   }
-  # Compare calendar dates so a timestamp anywhere during the end date
-  # still counts as inside the inclusive period.
+  # Use UTC calendar dates for timestamps. Events on the final date count
+  # towards the period and events without a date are left out.
   event_dates <- as.Date(event_times)
 
   if (!is.list(reporting_period) || is.data.frame(reporting_period)) {
@@ -133,9 +135,8 @@ summarise_dashboard_usage <- function(events, reporting_period) {
     return(empty)
   }
 
-  # Repeated actions within one session count once for that session. The
-  # pair key is built from the two identifiers with a separator that cannot
-  # occur inside either value.
+  # Count a repeated action once within a session. The pair key uses a
+  # carriage return as the separator, so both identifiers must omit it.
   selected[, action_key := paste(session_id, action, sep = "\r")]
 
   # `uniqueN()` counts distinct values within each group, while `.N` counts
