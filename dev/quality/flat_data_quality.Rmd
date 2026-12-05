@@ -32,6 +32,7 @@ query rule to the candidate key. For BlueScrum, map `bluescrum_task_id` to
 ## Shared key validation
 
 ```{r function-quality_key_table}
+# Fusen needs the @export text here to keep this internal help page.
 #' Validate and copy the selected data quality keys
 #'
 #' Build the matching keys for one input before a completeness or query join.
@@ -50,7 +51,6 @@ query rule to the candidate key. For BlueScrum, map `bluescrum_task_id` to
 #'   `NA_character_`, which matches only another missing value. The input is
 #'   not modified.
 #' @filename data_quality
-#' @noRd
 quality_key_table <- function(data, keys, argument,
                               nullable_keys = character()) {
   if (!is.data.frame(data) || anyDuplicated(names(data)) > 0L) {

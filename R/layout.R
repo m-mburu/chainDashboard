@@ -147,6 +147,7 @@ generate_candidates <- function(components, constraints) {
   structure(candidates, class = c("chain_layout_candidates", "list"))
 }
 
+# Fusen needs the @export text here to keep this internal help page.
 #' Find overlapping rectangle pairs
 #'
 #' Use this to list pairs of components whose grid rectangles intersect. A
@@ -158,7 +159,6 @@ generate_candidates <- function(components, constraints) {
 #' @return A data.table of `component_id` and `overlaps_with`, or zero rows
 #'   with both character columns when nothing overlaps.
 #'
-#' @noRd
 layout_overlaps <- function(rectangles) {
   empty_overlaps <- data.table::data.table(
     component_id = character(), overlaps_with = character()
@@ -197,6 +197,7 @@ layout_overlaps <- function(rectangles) {
   data.table::rbindlist(intersections)
 }
 
+# Fusen needs the @export text here to keep this internal help page.
 #' Validate and copy a layout rectangle table
 #'
 #' Use this inside the layout functions before any placement check. It
@@ -212,7 +213,6 @@ layout_overlaps <- function(rectangles) {
 #' @details Missing columns, duplicate component IDs, non-whole or
 #'   non-positive sizes and negative positions raise `chain_layout_error`.
 #'
-#' @noRd
 layout_rectangles <- function(layout, argument = "layout") {
   required <- c("component_id", "x", "y", "width", "height")
   if (!is.data.frame(layout) || anyDuplicated(names(layout)) > 0L ||

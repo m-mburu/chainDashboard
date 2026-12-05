@@ -9,7 +9,8 @@ summarise_dashboard_usage(events, reporting_period)
 \arguments{
 \item{events}{Data frame with unique \code{event_id}, non-blank \code{project_id},
 \code{view_id}, \code{action} and \code{session_id}, and a Date or POSIXct
-\code{event_time}. Approved usage events contain opaque identifiers only.}
+\code{event_time}. Use opaque identifiers without carriage returns. Dates
+from POSIXct timestamps are interpreted in UTC.}
 
 \item{reporting_period}{Named list with inclusive \code{start_date} and
 \code{end_date} Dates and optional \code{group_by}, defaulting to
@@ -30,8 +31,9 @@ users and projects. The result is a small table for a usage report or
 dashboard card, not a participant-level dataset.
 }
 \details{
-Duplicate event IDs, missing values, invalid dates or a reversed
-period raise \code{chain_usage_error}. The input is not modified. An empty
+Duplicate or missing event IDs, missing group identifiers,
+invalid date types or an invalid period raise \code{chain_usage_error}.
+Events with missing times are left out of the period. An empty
 matching period returns a zero-row summary with the same group and
 count columns, which lets a report print an empty state.
 }

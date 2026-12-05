@@ -18,6 +18,7 @@ a saved offline file.
 ## Quote legacy table names
 
 ```{r function-legacy_db_table}
+# Fusen needs the @export text here to keep this internal help page.
 #' Quote a table name in the legacy dashboard schema
 #'
 #' Use this to build SQL for a legacy table without repeating the prefix
@@ -32,7 +33,6 @@ a saved offline file.
 #' @details An invalid prefix raises `chain_repository_error`. The table
 #'   argument comes from this package, not from user input.
 #' @filename rule_repository
-#' @noRd
 legacy_db_table <- function(connection, table, table_prefix) {
   if (!is.character(table_prefix) || length(table_prefix) != 1L ||
       !is.null(dim(table_prefix)) || is.na(table_prefix)) {

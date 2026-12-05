@@ -207,9 +207,8 @@ stop_rule_error <- function(message, rule_id = NULL, stage = "validation") {
 
 #' Construct a typed, independent rule result
 #'
-#' Use this to return a result the app can present. The result owns its value,
-#' so later changes to the input table cannot alter what a card or export
-#' already received.
+#' Use this to package an evaluated value for a card or export. The caller
+#' supplies a value that is already independent of the input table.
 #'
 #' @param kind Declared result kind for presentation adapters.
 #' @param value A table, list or plot specification owned by the result.
@@ -233,6 +232,7 @@ rule_result <- function(kind, value, rule_id = NULL, plot_type = NULL,
   result
 }
 
+# Fusen needs the @export text here to keep this internal help page.
 #' Parse legacy metadata into named settings
 #'
 #' Use this to read a saved rule's comma-separated metadata as named values.
@@ -244,7 +244,6 @@ rule_result <- function(kind, value, rule_id = NULL, plot_type = NULL,
 #' @return Named character values in first-occurrence order. Parts without
 #'   `key:value` syntax are retained under their position for validation.
 #' @filename rule_engine
-#' @noRd
 parse_rule_settings <- function(value) {
   if (is.null(value) || length(value) == 0L || is.na(value[[1L]]) ||
       !nzchar(trimws(value[[1L]]))) {
