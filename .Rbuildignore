@@ -1,7 +1,6 @@
 ^AGENTS[.]md$
-^README\.Rmd$
-^\.git$
 ^dev$
 ^chainDashboard\.Rproj$
 ^\.Rproj\.user$
 ^\.github$
+^README[.]Rmd$
