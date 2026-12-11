@@ -1453,8 +1453,6 @@ validate_ui_rules <- function(rules) {
   }
 
   errors <- character()
-  # Report the original worksheet row so the editor can find each error
-  # even after blank rows have been removed.
   add_error <- function(rows, message) {
     errors <<- c(errors, sprintf("Row %d: %s", row_numbers[rows], message))
   }

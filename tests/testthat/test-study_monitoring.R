@@ -549,3 +549,36 @@ testthat::test_that("summarise_baseline_table1 formats continuous and categorica
   testthat::expect_identical(tbl[variable == "sex" & level == "Male", Overall], "2 (66.7%)")
   testthat::expect_true(grepl("^2800 \\(", tbl[variable == "weight", Overall]))
 })
+
+testthat::test_that("build_recruitment_forecast marks complete weeks and accumulates counts", {
+  adm <- data.table::data.table(
+    site_code = c("KLF", "KLF", "KLF"),
+    date_enrol = as.Date(c("2026-05-01", "2026-05-03", "2026-05-10"))
+  )
+  fc <- build_recruitment_forecast(
+    adm,
+    period_start = as.Date("2026-05-01"),
+    period_end = as.Date("2026-05-11"),
+    study_start = as.Date("2026-05-01")
+  )
+  testthat::expect_identical(fc$study_week, c(1L, 2L))
+  testthat::expect_identical(fc$complete_week, c(TRUE, FALSE))
+  testthat::expect_identical(fc$cumulative_n, c(2L, 3L))
+})
+
+testthat::test_that("fill_enrolment_grid zero-fills missing site-days and carries cumulative totals", {
+  daily <- data.table::data.table(
+    site_code = "KLF",
+    date_enrol = as.Date("2026-05-02"),
+    enrolled_n = 3L
+  )
+  grid <- fill_enrolment_grid(
+    daily,
+    sites = c("KLF", "MBG"),
+    period_start = as.Date("2026-05-01"),
+    period_end = as.Date("2026-05-03")
+  )
+  testthat::expect_identical(nrow(grid), 6L)
+  testthat::expect_identical(grid[site_code == "KLF", study_to_date_n], c(0L, 3L, 3L))
+  testthat::expect_identical(grid[site_code == "MBG", study_to_date_n], c(0L, 0L, 0L))
+})

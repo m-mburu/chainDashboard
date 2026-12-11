@@ -1529,3 +1529,126 @@ testthat::test_that("summarise_baseline_table1 formats continuous and categorica
   testthat::expect_true(grepl("^2800 \\(", tbl[variable == "weight", Overall]))
 })
 ```
+
+```{r function-recruitment_and_enrolment_grid}
+#' Build weekly observed and cumulative recruitment by site with complete-week flags
+#'
+#' Places each enrolment on the 7-day study-week grid anchored at
+#' `study_start`, counts observed enrolments per site and study week, marks
+#' weeks whose final day is on or before `period_end` as complete, and computes
+#' running `cumulative_n` within each site.
+#'
+#' @param admissions A `data.frame` or `data.table` containing `site_code` and
+#'   `date_enrol`.
+#' @param period_start Inclusive start of the reporting period.
+#' @param period_end Inclusive end (cut-off) of the reporting period.
+#' @param study_start Study start date anchoring study week 1.
+#' @return A `data.table` with `site_code`, `study_week`, `observed_n`,
+#'   `week_start`, `week_end`, `complete_week`, `cumulative_n`, `period_start`,
+#'   and `period_end`.
+#' @export
+#' @filename study_monitoring
+build_recruitment_forecast <- function(admissions,
+                                       period_start,
+                                       period_end,
+                                       study_start) {
+  date_enrol <- study_week <- site_code <- week_start <- week_end <- NULL
+  complete_week <- cumulative_n <- observed_n <- .N <- NULL
+
+  s_start <- as.Date(study_start)
+  p_start <- as.Date(period_start)
+  p_end <- as.Date(period_end)
+
+  scoped <- data.table::copy(data.table::as.data.table(admissions))[
+    !is.na(date_enrol) & as.Date(date_enrol) <= p_end
+  ]
+
+  offset_days <- as.numeric(as.Date(scoped$date_enrol) - s_start)
+  scoped[, study_week := as.integer(floor(offset_days / 7) + 1)]
+
+  summary_dt <- scoped[, .(observed_n = .N), by = .(site_code, study_week)]
+  summary_dt[, week_start := s_start + 7L * (study_week - 1L)]
+  summary_dt[, week_end := week_start + 6L]
+  summary_dt[, complete_week := week_end <= p_end]
+
+  data.table::setorder(summary_dt, site_code, study_week)
+  summary_dt[, cumulative_n := cumsum(observed_n), by = site_code]
+  summary_dt[, period_start := p_start]
+  summary_dt[, period_end := p_end]
+
+  summary_dt
+}
+
+#' Expand daily enrolment counts onto a complete zero-filled site-by-day grid
+#'
+#' Builds the full Cartesian grid of `sites` and inclusive calendar dates from
+#' `period_start` to `period_end`, fills missing days with zero enrolments, and
+#' computes the cumulative `study_to_date_n` trajectory per site.
+#'
+#' @param daily A `data.frame` or `data.table` containing `site_code`,
+#'   `date_enrol`, and `enrolled_n`.
+#' @param sites Character vector of site codes to include in the grid.
+#' @param period_start Inclusive start date of the grid.
+#' @param period_end Inclusive end date of the grid.
+#' @return A `data.table` with `site_code`, `date_enrol`, `enrolled_n`, and
+#'   `study_to_date_n`.
+#' @export
+#' @filename study_monitoring
+fill_enrolment_grid <- function(daily, sites, period_start, period_end) {
+  site_code <- date_enrol <- enrolled_n <- study_to_date_n <- NULL
+
+  daily_dt <- data.table::as.data.table(daily)
+  grid <- data.table::CJ(
+    site_code = as.character(sites),
+    date_enrol = seq(as.Date(period_start), as.Date(period_end), by = "day"),
+    unique = TRUE
+  )
+
+  merged <- merge(
+    grid,
+    daily_dt[, .(site_code, date_enrol, enrolled_n)],
+    by = c("site_code", "date_enrol"),
+    all.x = TRUE
+  )
+  merged[is.na(enrolled_n), enrolled_n := 0L]
+  data.table::setorder(merged, site_code, date_enrol)
+  merged[, study_to_date_n := cumsum(enrolled_n), by = site_code]
+
+  merged
+}
+```
+
+```{r tests-recruitment_and_enrolment_grid}
+testthat::test_that("build_recruitment_forecast marks complete weeks and accumulates counts", {
+  adm <- data.table::data.table(
+    site_code = c("KLF", "KLF", "KLF"),
+    date_enrol = as.Date(c("2026-05-01", "2026-05-03", "2026-05-10"))
+  )
+  fc <- build_recruitment_forecast(
+    adm,
+    period_start = as.Date("2026-05-01"),
+    period_end = as.Date("2026-05-11"),
+    study_start = as.Date("2026-05-01")
+  )
+  testthat::expect_identical(fc$study_week, c(1L, 2L))
+  testthat::expect_identical(fc$complete_week, c(TRUE, FALSE))
+  testthat::expect_identical(fc$cumulative_n, c(2L, 3L))
+})
+
+testthat::test_that("fill_enrolment_grid zero-fills missing site-days and carries cumulative totals", {
+  daily <- data.table::data.table(
+    site_code = "KLF",
+    date_enrol = as.Date("2026-05-02"),
+    enrolled_n = 3L
+  )
+  grid <- fill_enrolment_grid(
+    daily,
+    sites = c("KLF", "MBG"),
+    period_start = as.Date("2026-05-01"),
+    period_end = as.Date("2026-05-03")
+  )
+  testthat::expect_identical(nrow(grid), 6L)
+  testthat::expect_identical(grid[site_code == "KLF", study_to_date_n], c(0L, 3L, 3L))
+  testthat::expect_identical(grid[site_code == "MBG", study_to_date_n], c(0L, 0L, 0L))
+})
+```

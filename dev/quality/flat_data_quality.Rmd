@@ -32,7 +32,6 @@ query rule to the candidate key. For BlueScrum, map `bluescrum_task_id` to
 ## Shared key validation
 
 ```{r function-quality_key_table}
-# Fusen needs the @export text here to keep this internal help page.
 #' Validate and copy the selected data quality keys
 #'
 #' Build the matching keys for one input before a completeness or query join.
@@ -51,6 +50,7 @@ query rule to the candidate key. For BlueScrum, map `bluescrum_task_id` to
 #'   `NA_character_`, which matches only another missing value. The input is
 #'   not modified.
 #' @filename data_quality
+#' @noRd
 quality_key_table <- function(data, keys, argument,
                               nullable_keys = character()) {
   if (!is.data.frame(data) || anyDuplicated(names(data)) > 0L) {
@@ -1285,5 +1285,391 @@ testthat::test_that("summarise_variable_completeness_matrix excludes not_applica
     eval_dt, variables = c("dob", "weight"), format = "long"
   )
   testthat::expect_true(all(c("Kilifi", "Mbagathi", "All") %in% long$site_code))
+})
+```
+
+## Query overview and KIDMS specimen totals
+
+```{r function-summarise_query_overview}
+#' Summarise open query cases and distinct affected records by site and worklist
+#'
+#' Counts both `affected_records_n` (distinct participants, admissions,
+#' screenings or deliveries) and `open_cases_n` (total open query rows) per
+#' site and worklist so ten missing fields on one form never read as ten
+#' participants.
+#'
+#' @param worklists Named list of query worklist data frames.
+#' @param worklist_labels Named character vector mapping worklist names to
+#'   human-readable group labels.
+#' @param sites Approved site codes.
+#' @param id_candidates Ordered vector of entity-ID column names used to count
+#'   distinct affected records.
+#' @return A `data.table` with `site_code`, `worklist_id`, `query_group`,
+#'   `affected_records_n` and `open_cases_n`.
+#' @export
+#' @filename data_quality
+summarise_query_overview <- function(worklists,
+                                     worklist_labels,
+                                     sites,
+                                     id_candidates = c(
+                                       "admission_id", "record_key",
+                                       "delivery_id", "screening_id", "case_id"
+                                     )) {
+  open_cases_n <- query_group <- NULL
+  rows <- list()
+  for (wl in names(worklist_labels)) {
+    tbl <- worklists[[wl]]
+    if (is.null(tbl) || !is.data.frame(tbl)) next
+    if ("status" %in% names(tbl) && nrow(tbl) > 0L && all(tbl$status == "unavailable")) {
+      next
+    }
+    dt <- data.table::as.data.table(tbl)
+    if (!"site_code" %in% names(dt)) next
+    dt <- dt[site_code %in% as.character(sites)]
+
+    present_ids <- intersect(id_candidates, names(dt))
+    if (!length(present_ids)) next
+    id_col <- present_ids[[1L]]
+
+    for (s in as.character(sites)) {
+      sub <- dt[site_code == s]
+      entity_vals <- if (nrow(sub)) {
+        v <- as.character(sub[[id_col]])
+        for (fallback_col in setdiff(present_ids, id_col)) {
+          miss <- is.na(v) | !nzchar(v)
+          if (any(miss)) {
+            v[miss] <- as.character(sub[[fallback_col]][miss])
+          }
+        }
+        v[!is.na(v) & nzchar(v)]
+      } else {
+        character()
+      }
+      rows[[paste(s, wl, sep = ":")]] <- data.table::data.table(
+        site_code = s,
+        worklist_id = wl,
+        query_group = unname(worklist_labels[[wl]]),
+        affected_records_n = as.integer(data.table::uniqueN(entity_vals)),
+        open_cases_n = as.integer(nrow(sub))
+      )
+    }
+  }
+
+  out <- if (length(rows)) {
+    data.table::rbindlist(rows, use.names = TRUE)
+  } else {
+    data.table::data.table(
+      site_code = character(), worklist_id = character(),
+      query_group = character(), affected_records_n = integer(),
+      open_cases_n = integer()
+    )
+  }
+  data.table::setorder(out, site_code, -open_cases_n, query_group)
+  out
+}
+
+#' Summarise total KIDMS specimens by site, specimen type and time point
+#'
+#' Pure `data.table` PB-SAM-style Total Samples summary counting total
+#' receipts, registered specimens and rejected/not-received specimens.
+#'
+#' @param specimens_dt Standardised KIDMS specimen table carrying `site_code`,
+#'   `specimen_type`, `time_point`, `registered`, `rejection_reason` and
+#'   `receipt_status`.
+#' @param sites Optional vector of approved site codes to retain.
+#' @return A `data.table` grouped by `site_code`, `specimen_type` and
+#'   `time_point`.
+#' @export
+#' @filename data_quality
+summarise_kidms_specimen_totals <- function(specimens_dt, sites = NULL) {
+  specimen_type <- time_point <- registered <- rejection_reason <- receipt_status <- NULL
+  if (is.null(specimens_dt) || !is.data.frame(specimens_dt) || !nrow(specimens_dt)) {
+    return(data.table::data.table(
+      site_code = character(), specimen_type = character(),
+      time_point = character(), total_specimens_n = integer(),
+      registered_n = integer(), rejected_n = integer()
+    ))
+  }
+
+  s <- data.table::copy(data.table::as.data.table(specimens_dt))
+  if (!is.null(sites) && "site_code" %in% names(s)) {
+    s <- s[site_code %in% as.character(sites)]
+  }
+  if (!nrow(s)) {
+    return(data.table::data.table(
+      site_code = character(), specimen_type = character(),
+      time_point = character(), total_specimens_n = integer(),
+      registered_n = integer(), rejected_n = integer()
+    ))
+  }
+  s[is.na(specimen_type) | !nzchar(specimen_type), specimen_type := "Unspecified"]
+  s[is.na(time_point) | !nzchar(time_point), time_point := "Unspecified"]
+
+  tot <- s[, .(
+    total_specimens_n = as.integer(.N),
+    registered_n = as.integer(sum(registered %in% TRUE)),
+    rejected_n = as.integer(sum(
+      (!is.na(rejection_reason) & nzchar(trimws(rejection_reason))) |
+        tolower(trimws(as.character(receipt_status))) %in% c("rejected", "not received")
+    ))
+  ), by = .(site_code, specimen_type, time_point)]
+  data.table::setorder(tot, site_code, specimen_type, time_point)
+  tot
+}
+
+#' Format a percentage rate with an explicit unavailable state
+#'
+#' @param numerator Count in the numerator.
+#' @param denominator Count in the denominator.
+#' @param digits Decimal places for the percentage.
+#' @return Character percentage string or `"unavailable"`.
+#' @filename data_quality
+#' @noRd
+format_quality_rate <- function(numerator, denominator, digits = 1L) {
+  if (is.na(denominator) || denominator == 0L) {
+    return("unavailable")
+  }
+  paste0(round(100 * numerator / denominator, digits), "%")
+}
+
+#' Summarise blood culture contamination rates by site and period
+#'
+#' Computes positive specimen counts, contaminant and pathogen counts (allowing
+#' mixed growths to contribute to both independent flags), and the
+#' contamination rate across positive specimens with an all-sites `"Total"`
+#' row.
+#'
+#' @param specimens A `data.frame` or `data.table` with `site_code`,
+#'   `date_collect`, `growth_state`, `has_contaminant`, and `has_pathogen`.
+#' @param period_start Inclusive start of the reporting period.
+#' @param period_end Inclusive end of the reporting period.
+#' @param digits Decimal places for `contamination_rate`.
+#' @return A `data.table` with one row per site and a `"Total"` row.
+#' @export
+#' @filename data_quality
+summarise_contamination <- function(specimens,
+                                    period_start,
+                                    period_end,
+                                    digits = 1L) {
+  date_collect <- growth_state <- has_contaminant <- has_pathogen <- NULL
+  site_code <- contamination_rate <- contaminant_n <- positive_n <- NULL
+  .SD <- .N <- NULL
+
+  scoped <- data.table::copy(data.table::as.data.table(specimens))[
+    !is.na(date_collect) &
+      date_collect >= as.Date(period_start) &
+      date_collect <= as.Date(period_end) &
+      growth_state == "positive"
+  ]
+
+  summarise_one_group <- function(rows) {
+    data.table::data.table(
+      positive_n = nrow(rows),
+      contaminant_n = rows[(has_contaminant), .N],
+      pathogen_n = rows[(has_pathogen), .N]
+    )
+  }
+
+  by_site <- scoped[, summarise_one_group(.SD), by = site_code]
+  total <- cbind(
+    data.table::data.table(site_code = "Total"),
+    summarise_one_group(scoped)
+  )
+  summary_dt <- data.table::rbindlist(list(by_site, total), fill = TRUE)
+
+  summary_dt[, contamination_rate := vapply(
+    seq_len(nrow(summary_dt)),
+    function(index) {
+      format_quality_rate(
+        contaminant_n[[index]], positive_n[[index]], digits = digits
+      )
+    },
+    character(1)
+  )]
+  summary_dt[, period_start := as.Date(period_start)]
+  summary_dt[, period_end := as.Date(period_end)]
+
+  summary_dt
+}
+
+#' Build daily counts for blood culture positivity and contamination
+#'
+#' Aggregates registered specimens, valid known results, positive cultures, and
+#' contaminant isolate counts by site and collection date so dashboard monthly
+#' and period charts can recompute denominators accurately.
+#'
+#' @param specimens Prepared blood culture register (`site_code`,
+#'   `date_collect`, `growth_state`).
+#' @param isolates Prepared isolate register (`site_code`, `date_collect`,
+#'   `organism_class`).
+#' @param period_start First collection date to include.
+#' @param period_end Last collection date to include.
+#' @return A `data.table` keyed by `site_code` and `date_collect`.
+#' @export
+#' @filename data_quality
+build_contamination_by_day <- function(specimens,
+                                       isolates,
+                                       period_start,
+                                       period_end) {
+  site_code <- date_collect <- growth_state <- organism_class <- NULL
+  specimens_n <- specimens_valid_n <- positive_n <- NULL
+  contaminant_isolates_n <- .N <- NULL
+
+  spec_dt <- data.table::as.data.table(specimens)
+  iso_dt <- data.table::as.data.table(isolates)
+  p_start <- as.Date(period_start)
+  p_end <- as.Date(period_end)
+
+  received <- spec_dt[
+    !is.na(site_code) & date_collect >= p_start & date_collect <= p_end,
+    .(
+      specimens_n = .N,
+      specimens_valid_n = sum(growth_state %in% c("positive", "negative")),
+      positive_n = sum(growth_state == "positive", na.rm = TRUE)
+    ),
+    by = .(site_code, date_collect)
+  ]
+
+  contaminants <- iso_dt[
+    organism_class == "Contaminant" & !is.na(site_code) &
+      date_collect >= p_start & date_collect <= p_end,
+    .(contaminant_isolates_n = .N),
+    by = .(site_code, date_collect)
+  ]
+
+  daily <- merge(
+    received,
+    contaminants,
+    by = c("site_code", "date_collect"),
+    all = TRUE
+  )
+  daily[is.na(specimens_n), `:=`(
+    specimens_n = 0L,
+    specimens_valid_n = 0L,
+    positive_n = 0L
+  )]
+  daily[is.na(contaminant_isolates_n), contaminant_isolates_n := 0L]
+  daily
+}
+
+#' Project a long AST summary into a wide site-by-drug antibiogram table
+#'
+#' Retains only `result_class == "drug"` rows so site-level totals cannot
+#' double count drug rows, and orders by `site_code` and `drug`.
+#'
+#' @param ast_summary Long AST summary table containing `result_class`,
+#'   `site_code`, `drug`, `susceptible_n`, `intermediate_n`, `resistant_n`,
+#'   `not_classifiable_n`, `tested_n`, and `resistance_rate`.
+#' @return A `data.table` with one row per site and drug.
+#' @export
+#' @filename data_quality
+summarise_ast_wide <- function(ast_summary) {
+  result_class <- site_code <- drug <- susceptible_n <- NULL
+  intermediate_n <- resistant_n <- not_classifiable_n <- NULL
+  tested_n <- resistance_rate <- NULL
+
+  drug_rows <- data.table::copy(data.table::as.data.table(ast_summary))[
+    result_class == "drug"
+  ]
+
+  if (nrow(drug_rows) == 0L) {
+    return(data.table::data.table(
+      site_code = character(),
+      drug = character(),
+      susceptible_n = integer(),
+      intermediate_n = integer(),
+      resistant_n = integer(),
+      not_classifiable_n = integer()
+    ))
+  }
+
+  wide <- drug_rows[, .(
+    site_code,
+    drug,
+    susceptible_n,
+    intermediate_n,
+    resistant_n,
+    not_classifiable_n,
+    tested_n,
+    resistance_rate
+  )]
+  data.table::setorder(wide, site_code, drug)
+  wide
+}
+```
+
+```{r tests-query_overview_and_kidms_totals}
+testthat::test_that("summarise_query_overview separates affected records from open cases", {
+  wl <- list(
+    fields = data.frame(
+      site_code = c("Kilifi", "Kilifi", "Mbagathi"),
+      admission_id = c("001", "001", "002"),
+      case_id = c("c1", "c2", "c3"),
+      stringsAsFactors = FALSE
+    )
+  )
+  ov <- summarise_query_overview(wl, c(fields = "Missing fields"), c("Kilifi", "Mbagathi"))
+  testthat::expect_identical(ov[site_code == "Kilifi", affected_records_n], 1L)
+  testthat::expect_identical(ov[site_code == "Kilifi", open_cases_n], 2L)
+})
+
+testthat::test_that("summarise_kidms_specimen_totals counts receipts, registered and rejected", {
+  sp <- data.frame(
+    site_code = c("Kilifi", "Kilifi"),
+    specimen_type = c("RECTAL SWAB", "RECTAL SWAB"),
+    time_point = c("R1", "R1"),
+    registered = c(TRUE, FALSE),
+    rejection_reason = c(NA_character_, "Leaked"),
+    receipt_status = c("Received", "Rejected"),
+    stringsAsFactors = FALSE
+  )
+  tot <- summarise_kidms_specimen_totals(sp, sites = "Kilifi")
+  testthat::expect_identical(tot$total_specimens_n, 2L)
+  testthat::expect_identical(tot$registered_n, 1L)
+  testthat::expect_identical(tot$rejected_n, 1L)
+})
+
+testthat::test_that("summarise_contamination and build_contamination_by_day compute rates and daily counts", {
+  specs <- data.table::data.table(
+    site_code = c("KLF", "KLF", "MBG"),
+    date_collect = as.Date(c("2026-05-01", "2026-05-01", "2026-05-02")),
+    growth_state = c("positive", "negative", "positive"),
+    has_contaminant = c(TRUE, FALSE, FALSE),
+    has_pathogen = c(TRUE, FALSE, TRUE)
+  )
+  isos <- data.table::data.table(
+    site_code = c("KLF", "MBG"),
+    date_collect = as.Date(c("2026-05-01", "2026-05-03")),
+    organism_class = c("Contaminant", "Contaminant")
+  )
+
+  sm <- summarise_contamination(specs, as.Date("2026-05-01"), as.Date("2026-05-03"))
+  testthat::expect_identical(sm[site_code == "Total", positive_n], 2L)
+  testthat::expect_identical(sm[site_code == "Total", contaminant_n], 1L)
+  testthat::expect_identical(sm[site_code == "Total", contamination_rate], "50%")
+
+  daily <- build_contamination_by_day(specs, isos, as.Date("2026-05-01"), as.Date("2026-05-03"))
+  testthat::expect_identical(daily[site_code == "MBG" & date_collect == as.Date("2026-05-03"), specimens_n], 0L)
+  testthat::expect_identical(daily[site_code == "MBG" & date_collect == as.Date("2026-05-03"), contaminant_isolates_n], 1L)
+})
+
+testthat::test_that("summarise_ast_wide filters to drug class and handles empty input", {
+  ast_sm <- data.table::data.table(
+    result_class = c("site", "drug"),
+    site_code = c("KLF", "KLF"),
+    drug = c(NA_character_, "ampicillin"),
+    susceptible_n = c(2L, 1L),
+    intermediate_n = c(0L, 0L),
+    resistant_n = c(1L, 1L),
+    not_classifiable_n = c(0L, 0L),
+    tested_n = c(3L, 2L),
+    resistance_rate = c("33.3%", "50%")
+  )
+  wide <- summarise_ast_wide(ast_sm)
+  testthat::expect_identical(nrow(wide), 1L)
+  testthat::expect_identical(wide$drug, "ampicillin")
+
+  empty_wide <- summarise_ast_wide(ast_sm[0L])
+  testthat::expect_identical(nrow(empty_wide), 0L)
 })
 ```

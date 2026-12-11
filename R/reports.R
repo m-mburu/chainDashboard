@@ -450,8 +450,6 @@ component_display_table <- function(results, component, unavailable = NULL) {
 #' @export
 #'
 format_dashboard_table <- function(table, projection = NULL) {
-  # Give monitoring tables the same site denominator and percentage scale
-  # in the report and the dashboard.
   format_enrolment_table <- function(table) {
     # Prefer the explicitly named within-site denominator when the table
     # carries it, and fall back to the compatibility alias.
@@ -1016,7 +1014,6 @@ render_report_pdf <- function(report, output_file, draw_chart = NULL) {
   invisible(output_file)
 }
 
-# Fusen needs the @export text here to keep this internal help page.
 #' Draw the enrolment trend from its prepared report rows
 #'
 #' Use this inside PDF rendering when the report has an enrolment trend
@@ -1025,11 +1022,11 @@ render_report_pdf <- function(report, output_file, draw_chart = NULL) {
 #' total over time rather than one line per site.
 #'
 #' @param data The prepared `enrolment_summary` table.
-#' @return Invisibly returns NULL after drawing on the current PDF page.
-#'   Each point shows total enrolments in that month across the included
-#'   sites. The title shows the sum across months. A missing or empty
-#'   table draws a short message on the page.
+#' @return A base R line chart drawn on the current PDF page. Monthly values
+#'   are summed by month so the line ends at the reported period total. A
+#'   missing or empty table draws a short empty-state message instead.
 #'
+#' @noRd
 report_enrolment_trend <- function(data) {
   required <- c("month", "enrolled")
   if (!is.data.frame(data) || !all(required %in% names(data)) ||
@@ -1095,7 +1092,6 @@ write_report_csv <- function(report, output_file) {
   write_component_csv(table, output_file)
 }
 
-# Fusen needs the @export text here to keep this internal help page.
 #' Format a prepared table for a fixed-width PDF page
 #'
 #' Use this to turn one prepared report table into the text lines a PDF page
@@ -1108,6 +1104,7 @@ write_report_csv <- function(report, output_file) {
 #' @return Character lines with a header and row records, or one empty-state
 #'   line when there are no rows.
 #'
+#' @noRd
 report_text_table <- function(data, width = 150L) {
   if (!is.data.frame(data) || ncol(data) == 0L) {
     return("No tabular content is available.")

@@ -289,3 +289,77 @@ testthat::test_that("summarise_variable_completeness_matrix excludes not_applica
   )
   testthat::expect_true(all(c("Kilifi", "Mbagathi", "All") %in% long$site_code))
 })
+
+testthat::test_that("summarise_query_overview separates affected records from open cases", {
+  wl <- list(
+    fields = data.frame(
+      site_code = c("Kilifi", "Kilifi", "Mbagathi"),
+      admission_id = c("001", "001", "002"),
+      case_id = c("c1", "c2", "c3"),
+      stringsAsFactors = FALSE
+    )
+  )
+  ov <- summarise_query_overview(wl, c(fields = "Missing fields"), c("Kilifi", "Mbagathi"))
+  testthat::expect_identical(ov[site_code == "Kilifi", affected_records_n], 1L)
+  testthat::expect_identical(ov[site_code == "Kilifi", open_cases_n], 2L)
+})
+
+testthat::test_that("summarise_kidms_specimen_totals counts receipts, registered and rejected", {
+  sp <- data.frame(
+    site_code = c("Kilifi", "Kilifi"),
+    specimen_type = c("RECTAL SWAB", "RECTAL SWAB"),
+    time_point = c("R1", "R1"),
+    registered = c(TRUE, FALSE),
+    rejection_reason = c(NA_character_, "Leaked"),
+    receipt_status = c("Received", "Rejected"),
+    stringsAsFactors = FALSE
+  )
+  tot <- summarise_kidms_specimen_totals(sp, sites = "Kilifi")
+  testthat::expect_identical(tot$total_specimens_n, 2L)
+  testthat::expect_identical(tot$registered_n, 1L)
+  testthat::expect_identical(tot$rejected_n, 1L)
+})
+
+testthat::test_that("summarise_contamination and build_contamination_by_day compute rates and daily counts", {
+  specs <- data.table::data.table(
+    site_code = c("KLF", "KLF", "MBG"),
+    date_collect = as.Date(c("2026-05-01", "2026-05-01", "2026-05-02")),
+    growth_state = c("positive", "negative", "positive"),
+    has_contaminant = c(TRUE, FALSE, FALSE),
+    has_pathogen = c(TRUE, FALSE, TRUE)
+  )
+  isos <- data.table::data.table(
+    site_code = c("KLF", "MBG"),
+    date_collect = as.Date(c("2026-05-01", "2026-05-03")),
+    organism_class = c("Contaminant", "Contaminant")
+  )
+
+  sm <- summarise_contamination(specs, as.Date("2026-05-01"), as.Date("2026-05-03"))
+  testthat::expect_identical(sm[site_code == "Total", positive_n], 2L)
+  testthat::expect_identical(sm[site_code == "Total", contaminant_n], 1L)
+  testthat::expect_identical(sm[site_code == "Total", contamination_rate], "50%")
+
+  daily <- build_contamination_by_day(specs, isos, as.Date("2026-05-01"), as.Date("2026-05-03"))
+  testthat::expect_identical(daily[site_code == "MBG" & date_collect == as.Date("2026-05-03"), specimens_n], 0L)
+  testthat::expect_identical(daily[site_code == "MBG" & date_collect == as.Date("2026-05-03"), contaminant_isolates_n], 1L)
+})
+
+testthat::test_that("summarise_ast_wide filters to drug class and handles empty input", {
+  ast_sm <- data.table::data.table(
+    result_class = c("site", "drug"),
+    site_code = c("KLF", "KLF"),
+    drug = c(NA_character_, "ampicillin"),
+    susceptible_n = c(2L, 1L),
+    intermediate_n = c(0L, 0L),
+    resistant_n = c(1L, 1L),
+    not_classifiable_n = c(0L, 0L),
+    tested_n = c(3L, 2L),
+    resistance_rate = c("33.3%", "50%")
+  )
+  wide <- summarise_ast_wide(ast_sm)
+  testthat::expect_identical(nrow(wide), 1L)
+  testthat::expect_identical(wide$drug, "ampicillin")
+
+  empty_wide <- summarise_ast_wide(ast_sm[0L])
+  testthat::expect_identical(nrow(empty_wide), 0L)
+})
