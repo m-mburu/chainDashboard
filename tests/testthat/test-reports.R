@@ -346,3 +346,119 @@ test_that("reports keep failed cards and use the display table contract", {
   expect_null(report$sections[[1L]]$data)
   expect_identical(report$sections[[2L]]$data[["Enrolment rate"]], 25)
 })
+
+test_that("build_report handles unavailable_result without projection errors", {
+  card <- list(
+    id = "resistance_card",
+    rule_id = "resistance",
+    title = "Resistance by drug",
+    projection = list(
+      site_code = list(label = "Site"),
+      drug = list(label = "Drug")
+    )
+  )
+  sibling <- list(id = "healthy", title = "Healthy")
+  unavail <- unavailable_result("resistance", "No susceptibility results captured.")
+  snapshot <- list(
+    title = "Study",
+    view = list(
+      id = "lab_results",
+      title = "Laboratory results",
+      components = list(card, sibling)
+    ),
+    results = list(
+      resistance = unavail,
+      healthy = data.frame(site = "A", screened = 4, enrolled = 1, rate = 0.25)
+    )
+  )
+  report <- build_report(snapshot)
+  expect_identical(report$sections[[1L]]$status, "unavailable")
+  expect_identical(
+    report$sections[[1L]]$message,
+    "No susceptibility results captured."
+  )
+  expect_identical(report$sections[[2L]]$status, "ready")
+
+  pdf_file <- file.path(withr::local_tempdir(), "unavail.pdf")
+  expect_identical(render_report_pdf(report, pdf_file), pdf_file)
+  expect_true(file.info(pdf_file)[["size"]] > 0)
+})
+
+test_that("component_display_value selects the configured headline field once", {
+  comp <- list(id = "enrolled_card", rule_id = "enrol", field = "enrolled")
+  res <- rule_result(
+    kind = "values",
+    value = list(screened = 10L, enrolled = 7L),
+    rule_id = "enrol"
+  )
+  expect_identical(component_display_value(list(enrol = res), comp), 7L)
+  expect_null(component_display_value(list(enrol = failed_result("enrol")), comp))
+  expect_null(component_display_value(
+    list(enrol = unavailable_result("enrol", "Missing")), comp
+  ))
+})
+
+test_that("component_display_table formats projections and preserves unavailable", {
+  comp <- list(
+    id = "rates_card",
+    rule_id = "rates",
+    projection = list(
+      site = list(label = "Site"),
+      rate = list(label = "Enrolment rate (%)", scale = 100)
+    )
+  )
+  tbl <- data.frame(site = c("A", "B"), rate = c(0.25, 0.5))
+  out <- component_display_table(
+    list(rates = rule_result("table", tbl, rule_id = "rates")),
+    comp
+  )
+  expect_identical(names(out), c("Site", "Enrolment rate (%)"))
+  expect_equal(out[["Enrolment rate (%)"]], c(25, 50))
+
+  unavail <- unavailable_result("rates", "No extract captured.")
+  out_unavail <- component_display_table(list(rates = unavail), comp)
+  expect_identical(names(out_unavail), c("Status", "Detail"))
+  expect_identical(out_unavail$Detail, "No extract captured.")
+
+  expect_null(component_display_table(list(rates = failed_result("rates")), comp))
+})
+
+test_that("find_report_artifact enforces exact release_id, site scope and sidecar", {
+  dir <- withr::local_tempdir()
+  pdf_all <- file.path(dir, "study-all.pdf")
+  pdf_other <- file.path(dir, "study-newer.pdf")
+  pdf_nosidecar <- file.path(dir, "study-unrecorded.pdf")
+  writeBin(charToRaw("%PDF-1.4\n"), pdf_all)
+  writeBin(charToRaw("%PDF-1.4\n"), pdf_other)
+  writeBin(charToRaw("%PDF-1.4\n"), pdf_nosidecar)
+
+  write_report_artifact_identity(list(
+    release_id = "rel-1", period_start = "2026-11-30", period_end = "2026-12-06",
+    sites = c("Kilifi", "CGTRH"), cut_off = "2026-12-09",
+    status_date = "2026-12-09", definition_version = "1.0.0", identity = "id1"
+  ), pdf_all)
+  write_report_artifact_identity(list(
+    release_id = "rel-2", period_start = "2026-12-07", period_end = "2026-12-13",
+    sites = c("Kilifi", "CGTRH"), cut_off = "2026-12-14",
+    status_date = "2026-12-14", definition_version = "1.0.0", identity = "id2"
+  ), pdf_other)
+
+  found <- find_report_artifact(
+    dir, release_id = "rel-1", sites = "all",
+    available_sites = c("CGTRH", "Kilifi"), pattern = "^study-.*\\.pdf$"
+  )
+  expect_identical(found$path, pdf_all)
+  expect_true(grepl("Release rel-1", found$scope_note))
+
+  # A restricted site worker must not receive the all-site PDF.
+  expect_null(find_report_artifact(
+    dir, release_id = "rel-1", sites = "Kilifi",
+    available_sites = "Kilifi", pattern = "^study-.*\\.pdf$"
+  ))
+  # A release with no matching sidecar must not substitute a newer PDF.
+  expect_null(find_report_artifact(
+    dir, release_id = "rel-0", sites = "all",
+    available_sites = c("CGTRH", "Kilifi"), pattern = "^study-.*\\.pdf$"
+  ))
+  expect_null(read_report_artifact_identity(pdf_nosidecar))
+})

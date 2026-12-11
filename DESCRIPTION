@@ -15,6 +15,7 @@ Imports:
     DBI,
     graphics,
     grDevices,
+    jsonlite,
     stats,
     utils
 Suggests:

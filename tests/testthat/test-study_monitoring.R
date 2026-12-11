@@ -507,3 +507,45 @@ testthat::test_that("a supplied site-month table is counted once", {
   testthat::expect_identical(from_table$value$pooled_period_enrolled,
                              c(3L, 3L, 3L))
 })
+
+testthat::test_that("summarise_screening_reasons counts positive flags by site and overall", {
+  scr <- data.frame(
+    site_code = c("Kilifi", "Kilifi", "Mbagathi"),
+    excl_age = c(TRUE, FALSE, TRUE),
+    refused = c("0", "1", "0"),
+    stringsAsFactors = FALSE
+  )
+  res <- summarise_screening_reasons(
+    scr,
+    reason_cols = c("excl_age", "refused"),
+    labels = c(excl_age = "Age outside range", refused = "Refused consent")
+  )
+  testthat::expect_identical(
+    res[site_code == "All" & reason_code == "excl_age", reason_n], 2L
+  )
+  testthat::expect_equal(
+    res[site_code == "All" & reason_code == "excl_age", reason_pct], 66.7
+  )
+  testthat::expect_identical(
+    res[site_code == "Kilifi" & reason_code == "refused", reason_n], 1L
+  )
+})
+
+testthat::test_that("summarise_baseline_table1 formats continuous and categorical rows", {
+  enr <- data.frame(
+    site_code = c("Kilifi", "Kilifi", "Mbagathi"),
+    sex = c("Male", "Female", "Male"),
+    weight = c(2500, 3100, 2800),
+    stringsAsFactors = FALSE
+  )
+  tbl <- summarise_baseline_table1(
+    enr,
+    spec = list(
+      list(var = "sex", label = "Sex", type = "categorical"),
+      list(var = "weight", label = "Weight (g)", type = "continuous", digits = 0L)
+    )
+  )
+  testthat::expect_identical(tbl[variable == "_n", Overall], "3")
+  testthat::expect_identical(tbl[variable == "sex" & level == "Male", Overall], "2 (66.7%)")
+  testthat::expect_true(grepl("^2800 \\(", tbl[variable == "weight", Overall]))
+})

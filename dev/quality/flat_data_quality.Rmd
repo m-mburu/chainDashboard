@@ -613,3 +613,677 @@ testthat::test_that("ambiguous joins cannot expand candidate rows", {
   )
 })
 ```
+
+## Codebook variable exploration summaries
+
+```{r function-codebook_explorer}
+utils::globalVariables(c(
+  ".SD", "evaluation_state", "field_type", "form_name", "is_applicable",
+  "is_non_num", "is_num", "is_out_of_range", "is_plausible", "num_val",
+  "raw_value", "record_key", "repeat_instance", "site_code",
+  "text_validation_type", "variable_field_name"
+))
+
+#' Build named choice vectors for codebook-backed variable selectors
+#'
+#' Filters a released REDCap `field_dictionary` table to categorical or numeric
+#' fields within one instrument and returns named choices (`label [field]`)
+#' ready for a dashboard selector.
+#'
+#' @param fields_dt Released `field_dictionary` data frame.
+#' @param form_name REDCap instrument name.
+#' @param kind `"categorical"` or `"numeric"`.
+#' @param extra_numeric_fields Optional character vector of `text` field names
+#'   that are numeric in practice even when REDCap omits a number validation.
+#' @return Named character vector (names = display labels, values = raw field
+#'   names), or an empty character vector when no matching fields exist.
+#' @export
+#' @filename data_quality
+codebook_variable_choices <- function(fields_dt,
+                                      form_name,
+                                      kind = c("categorical", "numeric"),
+                                      extra_numeric_fields = character()) {
+  kind <- match.arg(kind)
+  if (!is.data.frame(fields_dt) || !nrow(fields_dt) ||
+      length(form_name) != 1L || is.na(form_name) || !nzchar(form_name)) {
+    return(character())
+  }
+
+  target_form <- as.character(form_name)[[1L]]
+  fdt <- data.table::as.data.table(fields_dt)[form_name == target_form]
+  if (!nrow(fdt)) {
+    return(character())
+  }
+
+  sub <- if (identical(kind, "categorical")) {
+    fdt[field_type %in% c("radio", "dropdown", "yesno", "truefalse")]
+  } else {
+    fdt[
+      field_type == "text" &
+        (grepl("^(number|integer)", tolower(text_validation_type)) |
+          variable_field_name %in% extra_numeric_fields)
+    ]
+  }
+  if (!nrow(sub)) {
+    return(character())
+  }
+
+  short_lbl <- ifelse(
+    nchar(sub$field_label) > 65L,
+    paste0(substr(sub$field_label, 1L, 62L), "..."),
+    sub$field_label
+  )
+  labels <- paste0(short_lbl, " [", sub$variable_field_name, "]")
+  stats::setNames(sub$variable_field_name, labels)
+}
+
+#' Select deduplicated unit-level evaluations for one dictionary variable
+#'
+#' Extracts rows for one `(form_name, variable_field_name)` from a released
+#' `field_evaluations` table, optionally scoped to `sites`, keeping the latest
+#' `repeat_instance` per `(site_code, record_key)` so counts reflect distinct
+#' participants or admissions.
+#'
+#' @param eval_dt Released `field_evaluations` data frame or `data.table`.
+#' @param form_name REDCap instrument name.
+#' @param field_name Raw `variable_field_name`.
+#' @param sites Optional character vector of sites to retain, or `NULL`.
+#' @return Deduplicated `data.table`, or `NULL` when `eval_dt` is empty.
+#' @export
+#' @filename data_quality
+select_codebook_variable_rows <- function(eval_dt,
+                                          form_name,
+                                          field_name,
+                                          sites = NULL) {
+  if (is.null(eval_dt) || !is.data.frame(eval_dt) || !nrow(eval_dt)) {
+    return(NULL)
+  }
+
+  target_form <- as.character(form_name)[[1L]]
+  target_field <- as.character(field_name)[[1L]]
+  dt <- if (data.table::is.data.table(eval_dt) &&
+            identical(data.table::key(eval_dt),
+                      c("form_name", "variable_field_name"))) {
+    eval_dt[list(target_form, target_field), nomatch = 0L]
+  } else {
+    data.table::as.data.table(eval_dt)[
+      form_name == target_form & variable_field_name == target_field
+    ]
+  }
+
+  if (!is.null(sites)) {
+    dt <- dt[site_code %in% sites]
+  }
+  if (!nrow(dt)) {
+    return(dt)
+  }
+
+  data.table::setorder(dt, site_code, record_key, repeat_instance)
+  dt[, .SD[.N], by = .(site_code, record_key)]
+}
+
+#' Summarise one dictionary-evaluated numeric variable by site or split group
+#'
+#' Computes group-level denominators, plausible numeric counts, out-of-range
+#' counts, medians, IQRs, blank/non-numeric/not-applicable/unresolved counts,
+#' and the exact plotted observation table for either `"plausible"` or `"all"`
+#' range modes, without depending on any plotting package.
+#'
+#' @param eval_rows Deduplicated rows from [select_codebook_variable_rows()]
+#'   (optionally enriched by [attach_codebook_split_variable()]).
+#' @param bounds Optional length-2 numeric vector `c(min, max)` (either element
+#'   may be `NA_real_` for a one-sided bound).
+#' @param range_mode `"plausible"` (exclude out-of-range values from `plotted`)
+#'   or `"all"` (include all numeric values in `plotted`).
+#' @param group_col Grouping column name (default `"site_code"`, or
+#'   `"split_group"` when split by an outcome or stratification variable).
+#' @return Named list with `summary` (group-level `data.table`) and `plotted`
+#'   (`data.table` with `group_col` and numeric `value`).
+#' @export
+#' @filename data_quality
+summarise_codebook_numeric <- function(eval_rows,
+                                       bounds = c(NA_real_, NA_real_),
+                                       range_mode = c("plausible", "all"),
+                                       group_col = "site_code") {
+  range_mode <- match.arg(range_mode)
+  .grp <- NULL
+  lo <- if (length(bounds) >= 1L) suppressWarnings(as.numeric(bounds[[1L]])) else NA_real_
+  hi <- if (length(bounds) >= 2L) suppressWarnings(as.numeric(bounds[[2L]])) else NA_real_
+
+  sub <- data.table::copy(data.table::as.data.table(eval_rows))
+  if (!(group_col %in% names(sub))) {
+    group_col <- "site_code"
+  }
+  sub[, .grp := as.character(get(group_col))]
+  sub[is.na(.grp) | !nzchar(.grp), .grp := "Missing / unrecorded"]
+
+  sub[, num_val := suppressWarnings(as.numeric(raw_value))]
+  sub[, is_applicable := evaluation_state %in% c(
+    "present", "explicit_unknown", "missing_required",
+    "optional_blank", "invalid_code"
+  )]
+  sub[, is_num := is_applicable & !is.na(num_val)]
+  sub[, is_out_of_range := is_num & (
+    (!is.na(lo) & num_val < lo) | (!is.na(hi) & num_val > hi)
+  )]
+  sub[, is_plausible := is_num & !is_out_of_range]
+  sub[, is_non_num := is_applicable & !is.na(raw_value) &
+        nzchar(raw_value) & is.na(num_val)]
+
+  summary_dt <- sub[, .(
+    total_units_n = .N,
+    applicable_n = sum(is_applicable),
+    valid_n = sum(is_plausible),
+    out_of_range_n = sum(is_out_of_range),
+    median_value = if (any(is_plausible)) {
+      round(stats::median(num_val[is_plausible], na.rm = TRUE), 2)
+    } else {
+      NA_real_
+    },
+    iqr_value = if (sum(is_plausible) >= 2L) {
+      round(stats::IQR(num_val[is_plausible], na.rm = TRUE), 2)
+    } else {
+      NA_real_
+    },
+    blank_n = sum(evaluation_state %in% c("missing_required", "optional_blank", "blank")),
+    non_numeric_n = sum(is_non_num),
+    not_applicable_n = sum(evaluation_state %in% c("not_applicable", "excluded", "future")),
+    unresolved_n = sum(evaluation_state == "unresolved")
+  ), by = .grp]
+  data.table::setnames(summary_dt, ".grp", group_col)
+  data.table::setorderv(summary_dt, group_col)
+
+  plotted <- if (identical(range_mode, "all")) {
+    sub[is_num == TRUE, .(.grp, value = num_val)]
+  } else {
+    sub[is_plausible == TRUE, .(.grp, value = num_val)]
+  }
+  data.table::setnames(plotted, ".grp", group_col)
+
+  list(summary = summary_dt, plotted = plotted)
+}
+
+#' Attach a REDCap dictionary split variable to evaluated variable rows
+#'
+#' Enriches deduplicated rows from [select_codebook_variable_rows()] with a
+#' `split_group` column representing either `site_code` or any decoded REDCap
+#' categorical field (even from a different form such as hospital outcome or
+#' Day 28 follow-up), joined by `(site_code, record_key)`.
+#'
+#' @param eval_rows Deduplicated rows for the target variable.
+#' @param eval_dt Full `field_evaluations` table used to look up `split_var`.
+#' @param choices_dt Optional `choice_dictionary` table with
+#'   `variable_field_name`, `raw_code` and `label`.
+#' @param split_var `"site_code"` or a `variable_field_name` in `eval_dt`.
+#' @param split_form Optional `form_name` scoping `split_var`.
+#' @param missing_label Label assigned when the split variable is blank or
+#'   absent for a record (default `"Missing / unrecorded"`).
+#' @return A copy of `eval_rows` with a character `split_group` column.
+#' @export
+#' @filename data_quality
+attach_codebook_split_variable <- function(eval_rows,
+                                           eval_dt = NULL,
+                                           choices_dt = NULL,
+                                           split_var = "site_code",
+                                           split_form = NULL,
+                                           missing_label = "Missing / unrecorded") {
+  split_group <- .split_raw <- NULL
+  out <- data.table::copy(data.table::as.data.table(eval_rows))
+  if (!nrow(out)) {
+    out[, split_group := character()]
+    return(out)
+  }
+
+  if (is.null(split_var) || !nzchar(split_var) || identical(split_var, "site_code")) {
+    out[, split_group := as.character(site_code)]
+    out[is.na(split_group) | !nzchar(split_group), split_group := missing_label]
+    return(out)
+  }
+
+  if (is.null(eval_dt) || !is.data.frame(eval_dt) || !nrow(eval_dt)) {
+    out[, split_group := missing_label]
+    return(out)
+  }
+
+  target_var <- as.character(split_var)[[1L]]
+  sp <- if (!is.null(split_form) && nzchar(split_form)) {
+    select_codebook_variable_rows(eval_dt, split_form, target_var)
+  } else {
+    sub_all <- data.table::as.data.table(eval_dt)[variable_field_name == target_var]
+    if (nrow(sub_all) > 0L) {
+      data.table::setorder(sub_all, site_code, record_key, repeat_instance)
+      sub_all[, .SD[.N], by = .(site_code, record_key)]
+    } else {
+      sub_all
+    }
+  }
+
+  if (is.null(sp) || !nrow(sp)) {
+    out[, split_group := missing_label]
+    return(out)
+  }
+
+  sp_small <- sp[, .(site_code, record_key, .split_raw = trimws(as.character(raw_value)))]
+
+  # Decode raw codes via choice_dictionary (or yes/no fallback for yesno fields).
+  if (is.data.frame(choices_dt) && nrow(choices_dt) > 0L &&
+      all(c("variable_field_name", "raw_code", "label") %in% names(choices_dt))) {
+    ch <- data.table::as.data.table(choices_dt)[variable_field_name == target_var]
+    if (nrow(ch) > 0L) {
+      code_map <- stats::setNames(as.character(ch$label), trimws(as.character(ch$raw_code)))
+      mapped <- unname(code_map[sp_small$.split_raw])
+      sp_small[, split_group := data.table::fifelse(
+        !is.na(mapped) & nzchar(mapped), mapped, .split_raw
+      )]
+    } else {
+      sp_small[, split_group := data.table::fcase(
+        .split_raw == "1", "Yes",
+        .split_raw == "0", "No",
+        default = .split_raw
+      )]
+    }
+  } else {
+    sp_small[, split_group := data.table::fcase(
+      .split_raw == "1", "Yes",
+      .split_raw == "0", "No",
+      default = .split_raw
+    )]
+  }
+  sp_small[is.na(split_group) | !nzchar(split_group), split_group := missing_label]
+  sp_small[, .split_raw := NULL]
+
+  out <- merge(
+    out, sp_small,
+    by = c("site_code", "record_key"),
+    all.x = TRUE, sort = FALSE
+  )
+  out[is.na(split_group) | !nzchar(split_group), split_group := missing_label]
+  out
+}
+
+#' Summarise one dictionary-evaluated categorical variable overall and by group
+#'
+#' Decodes raw REDCap choice codes using `choices_dt` (preserving dictionary
+#' display order), calculates overall and group-stratified counts and
+#' percentages among answered records, and reports exact denominator and
+#' missingness counts per group without depending on any plotting package.
+#'
+#' @param eval_rows Deduplicated rows from [select_codebook_variable_rows()]
+#'   (optionally enriched by [attach_codebook_split_variable()]).
+#' @param choices_dt Optional `choice_dictionary` table.
+#' @param variable_name Optional raw `variable_field_name` (inferred from
+#'   `eval_rows$variable_field_name` when omitted).
+#' @param group_col Grouping column name (default `"site_code"`, or
+#'   `"split_group"`).
+#' @return Named list with `overall`, `by_group` and `summary` (`data.table`s).
+#' @export
+#' @filename data_quality
+summarise_codebook_categorical <- function(eval_rows,
+                                           choices_dt = NULL,
+                                           variable_name = NULL,
+                                           group_col = "site_code") {
+  .grp <- .raw_clean <- label <- n <- percent_answered <- NULL
+  total_ans <- .ord <- NULL
+
+  sub <- data.table::copy(data.table::as.data.table(eval_rows))
+  if (!nrow(sub)) {
+    empty_ov <- data.table::data.table(
+      raw_code = character(), label = character(),
+      n = integer(), percent_answered = numeric()
+    )
+    empty_bg <- data.table::data.table(
+      group = character(), raw_code = character(), label = character(),
+      n = integer(), percent_answered = numeric()
+    )
+    data.table::setnames(empty_bg, "group", group_col)
+    empty_sum <- data.table::data.table(
+      group = character(), total_units_n = integer(), applicable_n = integer(),
+      answered_n = integer(), blank_n = integer(),
+      explicit_unknown_n = integer(), invalid_n = integer(),
+      not_applicable_n = integer(), unresolved_n = integer()
+    )
+    data.table::setnames(empty_sum, "group", group_col)
+    return(list(overall = empty_ov, by_group = empty_bg, summary = empty_sum))
+  }
+
+  if (!(group_col %in% names(sub))) {
+    group_col <- "site_code"
+  }
+  sub[, .grp := as.character(get(group_col))]
+  sub[is.na(.grp) | !nzchar(.grp), .grp := "Missing / unrecorded"]
+
+  var_nm <- if (!is.null(variable_name) && nzchar(variable_name)) {
+    as.character(variable_name)[[1L]]
+  } else if ("variable_field_name" %in% names(sub)) {
+    as.character(sub$variable_field_name[[1L]])
+  } else {
+    ""
+  }
+
+  sub[, is_applicable := evaluation_state %in% c(
+    "present", "explicit_unknown", "missing_required",
+    "optional_blank", "invalid_code"
+  )]
+  sub[, .raw_clean := trimws(as.character(raw_value))]
+
+  # Denominator and missingness summary per group.
+  summary_dt <- sub[, .(
+    total_units_n = as.integer(.N),
+    applicable_n = as.integer(sum(is_applicable)),
+    answered_n = as.integer(sum(evaluation_state %in% c("present", "explicit_unknown"))),
+    blank_n = as.integer(sum(evaluation_state %in% c("missing_required", "optional_blank", "blank"))),
+    explicit_unknown_n = as.integer(sum(evaluation_state == "explicit_unknown")),
+    invalid_n = as.integer(sum(evaluation_state == "invalid_code")),
+    not_applicable_n = as.integer(sum(evaluation_state %in% c("not_applicable", "excluded", "future"))),
+    unresolved_n = as.integer(sum(evaluation_state == "unresolved"))
+  ), by = .grp]
+  data.table::setnames(summary_dt, ".grp", group_col)
+  data.table::setorderv(summary_dt, group_col)
+
+  ans <- sub[evaluation_state %in% c("present", "explicit_unknown") &
+               !is.na(.raw_clean) & nzchar(.raw_clean)]
+  if (!nrow(ans)) {
+    empty_ov <- data.table::data.table(
+      raw_code = character(), label = character(),
+      n = integer(), percent_answered = numeric()
+    )
+    empty_bg <- data.table::data.table(
+      group = character(), raw_code = character(), label = character(),
+      n = integer(), percent_answered = numeric()
+    )
+    data.table::setnames(empty_bg, "group", group_col)
+    return(list(overall = empty_ov, by_group = empty_bg, summary = summary_dt))
+  }
+
+  # Resolve choice labels and order from choice_dictionary.
+  ch_order <- character()
+  code_map <- character()
+  if (is.data.frame(choices_dt) && nrow(choices_dt) > 0L && nzchar(var_nm) &&
+      all(c("variable_field_name", "raw_code", "label") %in% names(choices_dt))) {
+    ch <- data.table::as.data.table(choices_dt)[variable_field_name == var_nm]
+    if (nrow(ch) > 0L) {
+      if ("choice_order" %in% names(ch)) {
+        data.table::setorderv(ch, "choice_order")
+      }
+      code_map <- stats::setNames(as.character(ch$label), trimws(as.character(ch$raw_code)))
+      ch_order <- as.character(ch$label)
+    }
+  }
+  if (!length(code_map)) {
+    code_map <- c("1" = "Yes", "0" = "No")
+    ch_order <- c("Yes", "No")
+  }
+
+  mapped <- unname(code_map[ans$.raw_clean])
+  ans[, label := data.table::fifelse(!is.na(mapped) & nzchar(mapped), mapped, .raw_clean)]
+
+  overall <- ans[, .(n = as.integer(.N)), by = .(raw_code = .raw_clean, label)]
+  overall[, percent_answered := round(100 * n / sum(n), 1)]
+  overall[, .ord := match(label, ch_order)]
+  data.table::setorder(overall, .ord, -n, na.last = TRUE)
+  overall[, .ord := NULL]
+
+  by_group <- ans[, .(n = as.integer(.N)), by = .(.grp, raw_code = .raw_clean, label)]
+  by_group[, total_ans := sum(n), by = .grp]
+  by_group[, percent_answered := round(100 * n / total_ans, 1)]
+  by_group[, total_ans := NULL]
+  by_group[, .ord := match(label, ch_order)]
+  data.table::setorder(by_group, .grp, .ord, -n, na.last = TRUE)
+  by_group[, .ord := NULL]
+  data.table::setnames(by_group, ".grp", group_col)
+
+  list(overall = overall, by_group = by_group, summary = summary_dt)
+}
+```
+
+```{r tests-codebook_explorer}
+testthat::test_that("codebook explorer helpers choose, deduplicate and summarise numeric fields", {
+  dict <- data.frame(
+    form_name = c("enrol", "enrol", "enrol"),
+    variable_field_name = c("sex_adm", "birth_weight_adm", "notes"),
+    field_type = c("radio", "text", "text"),
+    field_label = c("Sex", "Birth weight", "Free text"),
+    text_validation_type = c("", "integer", ""),
+    stringsAsFactors = FALSE
+  )
+  cat_ch <- codebook_variable_choices(dict, "enrol", "categorical")
+  num_ch <- codebook_variable_choices(dict, "enrol", "numeric")
+  testthat::expect_identical(unname(cat_ch), "sex_adm")
+  testthat::expect_identical(unname(num_ch), "birth_weight_adm")
+
+  eval_dt <- data.table::data.table(
+    form_name = "enrol",
+    variable_field_name = "birth_weight_adm",
+    site_code = c("Kilifi", "Kilifi", "Mbagathi", "Mbagathi"),
+    record_key = c("001", "001", "002", "003"),
+    repeat_instance = c(1L, 2L, 1L, 1L),
+    raw_value = c("2500", "2800", "46000", ""),
+    evaluation_state = c("present", "present", "present", "missing_required")
+  )
+  dedup <- select_codebook_variable_rows(eval_dt, "enrol", "birth_weight_adm")
+  testthat::expect_identical(nrow(dedup), 3L)
+  testthat::expect_identical(dedup[record_key == "001", raw_value], "2800")
+
+  res_plaus <- summarise_codebook_numeric(
+    dedup, bounds = c(300, 6500), range_mode = "plausible"
+  )
+  testthat::expect_identical(nrow(res_plaus$plotted), 1L)
+  testthat::expect_identical(res_plaus$summary[site_code == "Mbagathi", out_of_range_n], 1L)
+  testthat::expect_identical(res_plaus$summary[site_code == "Mbagathi", blank_n], 1L)
+
+  res_all <- summarise_codebook_numeric(
+    dedup, bounds = c(300, 6500), range_mode = "all"
+  )
+  testthat::expect_identical(nrow(res_all$plotted), 2L)
+})
+
+testthat::test_that("attach_codebook_split_variable and summarise_codebook_categorical stratify across forms", {
+  eval_all <- data.table::data.table(
+    form_name = c("enrol", "enrol", "enrol", "disch", "disch", "disch"),
+    variable_field_name = c("sex_adm", "sex_adm", "sex_adm",
+                            "outcome_disch", "outcome_disch", "outcome_disch"),
+    site_code = c("Kilifi", "Kilifi", "Mbagathi", "Kilifi", "Kilifi", "Mbagathi"),
+    record_key = c("001", "002", "003", "001", "002", "003"),
+    repeat_instance = c(1L, 1L, 1L, 1L, 1L, 1L),
+    raw_value = c("1", "2", "1", "1", "3", "1"),
+    evaluation_state = rep("present", 6L)
+  )
+  choices <- data.frame(
+    variable_field_name = c("sex_adm", "sex_adm", "outcome_disch", "outcome_disch"),
+    raw_code = c("1", "2", "1", "3"),
+    label = c("Male", "Female", "Discharged", "Died"),
+    choice_order = c(1L, 2L, 1L, 2L),
+    stringsAsFactors = FALSE
+  )
+
+  sex_rows <- select_codebook_variable_rows(eval_all, "enrol", "sex_adm")
+  split_rows <- attach_codebook_split_variable(
+    sex_rows, eval_dt = eval_all, choices_dt = choices, split_var = "outcome_disch"
+  )
+  testthat::expect_identical(split_rows$split_group, c("Discharged", "Died", "Discharged"))
+
+  cat_res <- summarise_codebook_categorical(
+    split_rows, choices_dt = choices, variable_name = "sex_adm",
+    group_col = "split_group"
+  )
+  testthat::expect_identical(cat_res$overall$label, c("Male", "Female"))
+  testthat::expect_identical(cat_res$by_group[split_group == "Discharged" & label == "Male", n], 2L)
+  testthat::expect_identical(cat_res$summary[split_group == "Died", answered_n], 1L)
+})
+```
+
+## Key variable completeness matrix
+
+```{r function-summarise_variable_completeness_matrix}
+#' Summarise key variable completeness by site or group
+#'
+#' Computes applicable denominators, present counts, missing counts and
+#' completeness percentages for a curated vector of key dictionary variables
+#' across sites (plus overall), using dictionary-evaluated `field_evaluations`
+#' rows so branching-logic non-applicable fields are excluded from denominators.
+#'
+#' @param eval_dt Data frame or `data.table` of dictionary field evaluations
+#'   with `variable_field_name`, `evaluation_state`, and `group_col` (plus
+#'   optional `form_name`, `record_key`, and `repeat_instance`).
+#' @param variables Character vector of `variable_field_name` values to include.
+#' @param group_col Grouping column name (default `"site_code"`).
+#' @param variable_labels Optional named character vector mapping
+#'   `variable_field_name` to human-readable labels.
+#' @param format `"wide"` (one row per variable with one `"n/N (pct%)"` column
+#'   per group plus overall counts) or `"long"` (one row per variable and
+#'   group).
+#' @return A `data.table` summarising variable completeness.
+#' @export
+#' @filename data_quality
+summarise_variable_completeness_matrix <- function(eval_dt,
+                                                   variables,
+                                                   group_col = "site_code",
+                                                   variable_labels = NULL,
+                                                   format = c("wide", "long")) {
+  format <- match.arg(format)
+  applicable_n <- present_n <- missing_n <- completeness_pct <- NULL
+  cell_label <- variable_label <- .group_val <- .ord <- .N <- NULL
+
+  if (!is.data.frame(eval_dt) || !nrow(eval_dt) || !length(variables)) {
+    return(data.table::data.table(
+      variable_field_name = character(),
+      variable_label = character(),
+      overall_present_n = integer(),
+      overall_applicable_n = integer(),
+      overall_completeness_pct = numeric()
+    ))
+  }
+
+  vars_clean <- unique(as.character(variables))
+  dt <- data.table::as.data.table(eval_dt)[variable_field_name %in% vars_clean]
+  if (!nrow(dt) || !(group_col %in% names(dt))) {
+    return(data.table::data.table(
+      variable_field_name = character(),
+      variable_label = character(),
+      overall_present_n = integer(),
+      overall_applicable_n = integer(),
+      overall_completeness_pct = numeric()
+    ))
+  }
+
+  dt <- data.table::copy(dt)
+  dt[, .group_val := as.character(get(group_col))]
+  dt[is.na(.group_val) | !nzchar(.group_val), .group_val := "Unknown"]
+
+  if (all(c("record_key", "repeat_instance") %in% names(dt))) {
+    dedup_by <- intersect(
+      c(".group_val", "form_name", "variable_field_name", "record_key"),
+      names(dt)
+    )
+    data.table::setorderv(dt, c(dedup_by, "repeat_instance"))
+    dt <- dt[, .SD[.N], by = dedup_by]
+  }
+
+  app_states <- c(
+    "present", "explicit_unknown", "missing_required",
+    "optional_blank", "invalid_code"
+  )
+  miss_states <- c("missing_required", "optional_blank", "blank")
+
+  agg_fn <- function(d) {
+    app <- sum(d$evaluation_state %in% app_states)
+    pres <- sum(d$evaluation_state == "present")
+    miss <- sum(d$evaluation_state %in% miss_states)
+    pct <- if (app > 0L) round(100 * pres / app, 1) else NA_real_
+    list(
+      applicable_n = as.integer(app),
+      present_n = as.integer(pres),
+      missing_n = as.integer(miss),
+      completeness_pct = pct
+    )
+  }
+
+  by_grp <- dt[, agg_fn(.SD), by = .(variable_field_name, .group_val)]
+  overall <- dt[, agg_fn(.SD), by = .(variable_field_name)]
+  overall[, .group_val := "All"]
+
+  long_dt <- data.table::rbindlist(list(by_grp, overall), use.names = TRUE)
+  long_dt[, variable_label := if (!is.null(variable_labels)) {
+    lbl <- unname(variable_labels[variable_field_name])
+    data.table::fifelse(is.na(lbl) | !nzchar(lbl), variable_field_name, lbl)
+  } else {
+    variable_field_name
+  }]
+
+  if (identical(format, "long")) {
+    data.table::setnames(long_dt, ".group_val", group_col)
+    data.table::setcolorder(long_dt, c(
+      "variable_field_name", "variable_label", group_col,
+      "present_n", "applicable_n", "missing_n", "completeness_pct"
+    ))
+    long_dt[, .ord := match(variable_field_name, vars_clean)]
+    data.table::setorderv(long_dt, c(".ord", group_col))
+    long_dt[, .ord := NULL]
+    return(long_dt)
+  }
+
+  by_grp[, cell_label := data.table::fifelse(
+    applicable_n > 0L,
+    sprintf("%d/%d (%.1f%%)", present_n, applicable_n, completeness_pct),
+    "0/0 (NA)"
+  )]
+  wide_groups <- data.table::dcast(
+    by_grp,
+    variable_field_name ~ .group_val,
+    value.var = "cell_label",
+    fill = "0/0 (NA)"
+  )
+  ov_small <- overall[, .(
+    variable_field_name,
+    overall_present_n = present_n,
+    overall_applicable_n = applicable_n,
+    overall_completeness_pct = completeness_pct
+  )]
+  res <- merge(ov_small, wide_groups, by = "variable_field_name", all = TRUE, sort = FALSE)
+  res[, variable_label := if (!is.null(variable_labels)) {
+    lbl <- unname(variable_labels[variable_field_name])
+    data.table::fifelse(is.na(lbl) | !nzchar(lbl), variable_field_name, lbl)
+  } else {
+    variable_field_name
+  }]
+  group_cols_out <- setdiff(names(wide_groups), "variable_field_name")
+  data.table::setcolorder(res, c(
+    "variable_field_name", "variable_label", sort(group_cols_out),
+    "overall_present_n", "overall_applicable_n", "overall_completeness_pct"
+  ))
+  res[, .ord := match(variable_field_name, vars_clean)]
+  data.table::setorderv(res, ".ord")
+  res[, .ord := NULL]
+  res
+}
+```
+
+```{r tests-summarise_variable_completeness_matrix}
+testthat::test_that("summarise_variable_completeness_matrix excludes not_applicable from denominators", {
+  eval_dt <- data.table::data.table(
+    form_name = "enrol",
+    variable_field_name = c("dob", "dob", "dob", "weight", "weight", "weight"),
+    site_code = c("Kilifi", "Kilifi", "Mbagathi", "Kilifi", "Kilifi", "Mbagathi"),
+    record_key = c("001", "002", "003", "001", "002", "003"),
+    repeat_instance = c(1L, 1L, 1L, 1L, 1L, 1L),
+    evaluation_state = c(
+      "present", "missing_required", "present",
+      "present", "not_applicable", "present"
+    )
+  )
+  wide <- summarise_variable_completeness_matrix(
+    eval_dt,
+    variables = c("dob", "weight"),
+    variable_labels = c(dob = "Date of birth", weight = "Admission weight")
+  )
+  testthat::expect_identical(wide$variable_field_name, c("dob", "weight"))
+  testthat::expect_identical(wide$overall_applicable_n, c(3L, 2L))
+  testthat::expect_identical(wide$overall_present_n, c(2L, 2L))
+  testthat::expect_equal(wide$overall_completeness_pct, c(66.7, 100.0))
+
+  long <- summarise_variable_completeness_matrix(
+    eval_dt, variables = c("dob", "weight"), format = "long"
+  )
+  testthat::expect_true(all(c("Kilifi", "Mbagathi", "All") %in% long$site_code))
+})
+```

@@ -147,7 +147,237 @@ generate_candidates <- function(components, constraints) {
   structure(candidates, class = c("chain_layout_candidates", "list"))
 }
 
-# Fusen needs the @export text here to keep this internal help page.
+#' Convert one measured card rectangle into grid cells
+#'
+#' @param rectangle One measured card: `id`, `left`, `top`, `width`, `height`.
+#' @param container_width Width of the card container in CSS pixels.
+#' @param column_gap Gap between grid columns in CSS pixels.
+#' @param columns Number of grid columns.
+#' @return One-row data.frame with `component_id`, `x`, `y`, `width`, `height`.
+#' @noRd
+#'
+layout_cell_rectangle <- function(rectangle, container_width, column_gap,
+                                  columns = 12L) {
+  pitch <- (container_width + column_gap) / columns
+  start_cell <- round(rectangle[["left"]] / pitch)
+  span_cells <- round((rectangle[["width"]] + column_gap) / pitch)
+  start_cell <- max(0L, min(as.integer(start_cell), columns - 1L))
+  span_cells <- max(1L, as.integer(span_cells))
+  span_cells <- min(span_cells, columns - start_cell)
+
+  data.frame(
+    component_id = as.character(rectangle[["id"]]),
+    x = start_cell,
+    y = 0L,
+    width = span_cells,
+    height = 1L,
+    stringsAsFactors = FALSE
+  )
+}
+
+#' Convert measured CSS card rectangles into grid cells
+#'
+#' @param rectangles Data frame of measured cards with `id`, `left`, `top`,
+#'   `width` and `height` in CSS pixels.
+#' @param container_width Width of the card container in CSS pixels.
+#' @param column_gap Gap between grid columns in CSS pixels.
+#' @param columns Number of grid columns (default `12L`).
+#' @return A data.frame with `component_id`, `x`, `y`, `width` and `height` in
+#'   whole cells, in measured order.
+#' @export
+#'
+layout_cells <- function(rectangles, container_width, column_gap,
+                         columns = 12L) {
+  if (nrow(rectangles) == 0L) {
+    return(data.frame(
+      component_id = character(), x = integer(), y = integer(),
+      width = integer(), height = integer(), stringsAsFactors = FALSE
+    ))
+  }
+  cells <- do.call(rbind, lapply(seq_len(nrow(rectangles)), function(row) {
+    layout_cell_rectangle(
+      as.list(rectangles[row, , drop = FALSE]),
+      container_width = container_width,
+      column_gap = column_gap,
+      columns = columns
+    )
+  }))
+
+  tops <- sort(unique(rectangles[["top"]]))
+  cells$y <- match(rectangles[["top"]], tops) - 1L
+  tops_below <- rectangles[["top"]]
+  bottoms <- tops_below + rectangles[["height"]]
+  cells$height <- vapply(seq_len(nrow(rectangles)), function(row) {
+    reached <- tops >= tops_below[[row]] & tops < bottoms[[row]]
+    max(1L, sum(reached))
+  }, integer(1))
+
+  cells
+}
+
+#' Build the measurement list for layout scoring
+#'
+#' @param rectangles Data frame of measured cards.
+#' @param container_width,container_height Card container size in pixels.
+#' @param instability_ratio Share of observations that moved a card.
+#' @param time_to_ready_ms Time from tab shown to full measurement, or NA.
+#' @param overflow_px Largest per-card clipping in pixels.
+#' @return Named list of available measurements for [score_layout()].
+#' @export
+#'
+layout_measurements <- function(rectangles, container_width,
+                                container_height, instability_ratio,
+                                time_to_ready_ms, overflow_px) {
+  measurements <- list()
+
+  if (is.finite(overflow_px)) {
+    measurements[["overflow_px"]] <- max(0, overflow_px)
+  }
+  container_area <- container_width * container_height
+  if (is.finite(container_area) && container_area > 0) {
+    card_area <- sum(rectangles[["width"]] * rectangles[["height"]])
+    measurements[["crowding_ratio"]] <- min(card_area / container_area, 1)
+  }
+  if (is.finite(instability_ratio)) {
+    measurements[["instability_ratio"]] <- max(0, min(instability_ratio, 1))
+  }
+  if (is.finite(time_to_ready_ms)) {
+    measurements[["time_to_ready_ms"]] <- max(0, time_to_ready_ms)
+  }
+
+  measurements
+}
+
+#' Return the default layout scoring policy limits
+#'
+#' @return A policy list accepted by [score_layout()].
+#' @export
+#'
+layout_profile_policy <- function() {
+  list(
+    limits = list(
+      overflow_px = 40,
+      crowding_ratio = 0.85,
+      instability_ratio = 0.2,
+      time_to_ready_ms = 2500
+    )
+  )
+}
+
+#' Compare configured card widths with measured grid spans
+#'
+#' @param cells Measured cell layout from [layout_cells()].
+#' @param components Presentation components with optional `width`.
+#' @param container_width Measured container width in pixels, or NULL.
+#' @param narrow_breakpoint Breakpoint below which full-row stacking is
+#'   intentional (default `480`).
+#' @return Character vector of width mismatch messages.
+#' @export
+#'
+layout_width_mismatches <- function(cells, components,
+                                    container_width = NULL,
+                                    narrow_breakpoint = 480) {
+  if (!is.null(container_width) && is.finite(container_width) &&
+      container_width <= narrow_breakpoint) {
+    return(character())
+  }
+  configured <- vapply(components, function(component) {
+    width <- component[["width"]]
+    if (is.numeric(width) && length(width) == 1L && is.finite(width)) {
+      as.integer(width)
+    } else {
+      NA_integer_
+    }
+  }, integer(1))
+  names(configured) <- vapply(components, function(component) {
+    as.character(component[["id"]])
+  }, character(1))
+
+  mismatches <- character()
+  for (row in seq_len(nrow(cells))) {
+    id <- cells$component_id[[row]]
+    expected <- configured[[id]]
+    if (is.na(expected)) {
+      next
+    }
+    measured <- cells$width[[row]]
+    if (measured != expected) {
+      mismatches <- c(mismatches, sprintf(
+        "%s is %d cell%s wide, configured as %d.", id, measured,
+        if (measured == 1L) "" else "s", expected
+      ))
+    }
+  }
+
+  mismatches
+}
+
+#' Validate and score one measured browser layout observation
+#'
+#' Converts measured CSS card rectangles to grid cells, runs
+#' [validate_layout()] and [score_layout()], and reports configured width
+#' mismatches.
+#'
+#' @param observation Validated browser observation list holding `layout`,
+#'   `container_width`, `container_height`, `column_gap`, `overflow`,
+#'   `overflow_px`, `instability_ratio` and `time_to_ready_ms`.
+#' @param components Presentation components on screen.
+#' @param policy Scoring policy (defaults to [layout_profile_policy()]).
+#' @return Inspection list with `cells`, `validation`, `score`,
+#'   `width_mismatches`, `cards`, `expected_cards`, `clipped`, `overlaps`,
+#'   `container_width` and `overflow_px`.
+#' @export
+#'
+inspect_layout <- function(observation, components,
+                           policy = layout_profile_policy()) {
+  cells <- layout_cells(
+    observation$layout,
+    container_width = observation$container_width,
+    column_gap = observation$column_gap
+  )
+  occupied_rows <- max(cells$y + cells$height, 0L)
+  required_components <- vapply(components, function(component) {
+    as.character(component[["id"]])
+  }, character(1))
+  validation <- validate_layout(
+    cells,
+    list(
+      columns = 12L,
+      rows = max(occupied_rows, 1L),
+      required_components = required_components
+    )
+  )
+  score <- score_layout(
+    layout_measurements(
+      observation$layout,
+      container_width = observation$container_width,
+      container_height = observation$container_height,
+      instability_ratio = observation$instability_ratio,
+      time_to_ready_ms = observation$time_to_ready_ms,
+      overflow_px = observation$overflow_px
+    ),
+    policy
+  )
+  if (nrow(cells) == 0L) {
+    score <- NULL
+  }
+
+  list(
+    cells = cells,
+    validation = validation,
+    score = score,
+    width_mismatches = layout_width_mismatches(
+      cells, components, container_width = observation$container_width
+    ),
+    cards = nrow(cells),
+    expected_cards = length(components),
+    clipped = observation$overflow,
+    overlaps = nrow(validation$overlaps),
+    container_width = observation$container_width,
+    overflow_px = observation$overflow_px
+  )
+}
+
 #' Find overlapping rectangle pairs
 #'
 #' Use this to list pairs of components whose grid rectangles intersect. A
@@ -159,6 +389,7 @@ generate_candidates <- function(components, constraints) {
 #' @return A data.table of `component_id` and `overlaps_with`, or zero rows
 #'   with both character columns when nothing overlaps.
 #'
+#' @noRd
 layout_overlaps <- function(rectangles) {
   empty_overlaps <- data.table::data.table(
     component_id = character(), overlaps_with = character()
@@ -197,7 +428,6 @@ layout_overlaps <- function(rectangles) {
   data.table::rbindlist(intersections)
 }
 
-# Fusen needs the @export text here to keep this internal help page.
 #' Validate and copy a layout rectangle table
 #'
 #' Use this inside the layout functions before any placement check. It
@@ -213,6 +443,7 @@ layout_overlaps <- function(rectangles) {
 #' @details Missing columns, duplicate component IDs, non-whole or
 #'   non-positive sizes and negative positions raise `chain_layout_error`.
 #'
+#' @noRd
 layout_rectangles <- function(layout, argument = "layout") {
   required <- c("component_id", "x", "y", "width", "height")
   if (!is.data.frame(layout) || anyDuplicated(names(layout)) > 0L ||

@@ -67,6 +67,34 @@ testthat::test_that("invalid filters identify their field for Shiny", {
   testthat::expect_identical(error$field, "event_ids")
 })
 
+testthat::test_that("allowed_sites and allowed_range enforce release scope", {
+  bounds <- as.Date(c("2026-04-01", "2026-12-09"))
+  ok <- normalise_dashboard_filters(
+    site_ids = "Kilifi",
+    date_range = as.Date(c("2026-05-01", "2026-06-01")),
+    allowed_sites = c("CGTRH", "Kilifi", "Mbagathi"),
+    allowed_range = bounds
+  )
+  testthat::expect_identical(ok$site_ids, "Kilifi")
+
+  testthat::expect_error(
+    normalise_dashboard_filters(
+      site_ids = "Unknown",
+      allowed_sites = c("CGTRH", "Kilifi")
+    ),
+    "Choose a site",
+    class = "chain_filter_error"
+  )
+  testthat::expect_error(
+    normalise_dashboard_filters(
+      date_range = as.Date(c("2026-03-01", "2026-06-01")),
+      allowed_range = bounds
+    ),
+    "release period",
+    class = "chain_filter_error"
+  )
+})
+
 testthat::test_that("an empty value box preserves its named missing value", {
   data <- data.frame(date = as.Date("2026-10-01"), enrolled = 4L)
   rule <- list(
@@ -355,4 +383,28 @@ test_that("native scatter preserves axis order, including same-field axes", {
 
   rule$target_fields <- c("x", "unknown")
   expect_error(evaluate_rule(rule, records), class = "chain_rule_error")
+})
+
+test_that("public rule_result, unavailable_result and failed_result keep stable contracts", {
+  tbl <- data.table::data.table(site_code = "A", n = 3L)
+  res <- rule_result("table", tbl, rule_id = "r1")
+  expect_s3_class(res, "chain_rule_result")
+  expect_identical(res$kind, "table")
+  expect_identical(res$rule_id, "r1")
+  expect_identical(res$value, tbl)
+
+  expect_error(rule_result("", tbl), class = "chain_rule_error")
+
+  unavail <- unavailable_result("lab_res", "Susceptibility extract has 0 rows.")
+  expect_s3_class(unavail, "chain_rule_result")
+  expect_identical(unavail$kind, "unavailable")
+  expect_identical(unavail$message, "Susceptibility extract has 0 rows.")
+  expect_identical(names(unavail$value), c("Status", "Detail"))
+  expect_identical(unavail$value$Detail, "Susceptibility extract has 0 rows.")
+
+  failed <- failed_result("card_x")
+  expect_s3_class(failed, "chain_rule_result")
+  expect_identical(failed$kind, "failed")
+  expect_null(failed$value)
+  expect_identical(failed$message, "This result could not be calculated.")
 })

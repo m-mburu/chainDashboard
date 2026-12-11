@@ -43,3 +43,77 @@ testthat::test_that("malformed source dates raise a rule error", {
     class = "chain_rule_error"
   )
 })
+
+testthat::test_that("control_choices sorts values, labels them and prepends All", {
+  ch <- control_choices(
+    c("due_missing", NA, "", "completed", "completed"),
+    all_label = "All states",
+    labels = c(completed = "Completed", due_missing = "Due and missing")
+  )
+  testthat::expect_identical(
+    ch,
+    c("All states" = "__all__", "Completed" = "completed",
+      "Due and missing" = "due_missing")
+  )
+})
+
+testthat::test_that("apply_control_filters supports eq, overdue_days, nonzero and pattern", {
+  df <- data.table::data.table(
+    id = 1:4,
+    form = c("Neonatal discharge", "Neonatal enrolment", "Maternal screening", "Day 7 review"),
+    due_date = as.Date(c("2026-11-01", "2026-12-01", "2026-10-01", "2026-12-08")),
+    open_cases_n = c(5L, 0L, 12L, 3L),
+    issue = c("Discharge date precedes enrolment", "Birth weight outside plausible range",
+              "Missing decision", "Overdue")
+  )
+
+  # Equality + multi-value alias
+  eq_spec <- list(list(
+    control = "form_ctrl",
+    field = "form",
+    op = "eq",
+    values = list(adm_disch = c("Neonatal discharge", "Neonatal enrolment"))
+  ))
+  res_eq <- apply_control_filters(df, eq_spec, list(form_ctrl = "adm_disch"))
+  testthat::expect_identical(res_eq$id, c(1L, 2L))
+
+  # Overdue days band
+  od_spec <- list(list(control = "band", field = "due_date", op = "overdue_days"))
+  res_od <- apply_control_filters(
+    df, od_spec, list(band = "30"), as_of = as.Date("2026-12-09")
+  )
+  testthat::expect_identical(res_od$id, c(1L, 3L))
+
+  # Nonzero
+  nz_spec <- list(list(control = "nz", field = "open_cases_n", op = "nonzero"))
+  res_nz <- apply_control_filters(df, nz_spec, list(nz = "nonzero"))
+  testthat::expect_identical(res_nz$id, c(1L, 3L, 4L))
+
+  # Pattern with invert
+  pat_spec <- list(list(
+    control = "cohort",
+    field = "form",
+    op = "pattern",
+    patterns = list(
+      maternal = "^Maternal",
+      neonatal = list(pattern = "^Maternal", invert = TRUE)
+    )
+  ))
+  testthat::expect_identical(
+    apply_control_filters(df, pat_spec, list(cohort = "maternal"))$id, 3L
+  )
+  testthat::expect_identical(
+    apply_control_filters(df, pat_spec, list(cohort = "neonatal"))$id,
+    c(1L, 2L, 4L)
+  )
+
+  # Reject unknown selection when allowed is specified
+  strict_spec <- list(list(
+    control = "form_ctrl", field = "form", op = "eq",
+    allowed = c("Neonatal discharge", "Day 7 review")
+  ))
+  testthat::expect_error(
+    apply_control_filters(df, strict_spec, list(form_ctrl = "Bogus")),
+    class = "chain_filter_error"
+  )
+})

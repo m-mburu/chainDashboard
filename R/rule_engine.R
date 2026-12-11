@@ -17,6 +17,12 @@ utils::globalVariables(c(
 #' @param date_range Two finite Date values giving inclusive bounds, or NULL.
 #' @param event_ids Character vector of authorised event IDs, or NULL for all
 #'   authorised events.
+#' @param allowed_sites Optional character vector of permitted site IDs. When
+#'   supplied, any selected `site_ids` outside this set raises a
+#'   `chain_filter_error` on `field = "site_ids"`.
+#' @param allowed_range Optional two-element ordered `Date` vector giving the
+#'   inclusive release bounds. When supplied, a `date_range` outside those
+#'   bounds raises a `chain_filter_error` on `field = "date_range"`.
 #' @return A named list containing the site IDs, date range and event IDs.
 #'   Duplicate IDs are removed in first-occurrence order. An empty ID vector
 #'   represents an empty selection.
@@ -38,7 +44,9 @@ utils::globalVariables(c(
 #' )
 normalise_dashboard_filters <- function(site_ids = NULL,
                                         date_range = NULL,
-                                        event_ids = NULL) {
+                                        event_ids = NULL,
+                                        allowed_sites = NULL,
+                                        allowed_range = NULL) {
   # Shiny can handle invalid selections by class and supply guidance by field.
   stop_filter_error <- function(message, field) {
     condition <- errorCondition(
@@ -61,6 +69,13 @@ normalise_dashboard_filters <- function(site_ids = NULL,
     }
   }
 
+  if (!is.null(allowed_sites) && !is.null(site_ids) &&
+      any(!site_ids %in% allowed_sites)) {
+    stop_filter_error(
+      "Choose a site or All sites.", field = "site_ids"
+    )
+  }
+
   if (!is.null(date_range)) {
     # A single date, a reversed pair or a missing bound would make the
     # inclusive comparison meaningless, so each is rejected here.
@@ -72,6 +87,25 @@ normalise_dashboard_filters <- function(site_ids = NULL,
     if (!valid_dates) {
       stop_filter_error(
         "date_range must contain two ordered Dates.", field = "date_range"
+      )
+    }
+  }
+
+  if (!is.null(allowed_range)) {
+    valid_bounds <- inherits(allowed_range, "Date") &&
+      is.null(dim(allowed_range)) &&
+      length(allowed_range) == 2L &&
+      all(is.finite(allowed_range)) &&
+      allowed_range[1] <= allowed_range[2]
+    if (!valid_bounds) {
+      stop_filter_error(
+        "allowed_range must contain two ordered Dates.", field = "allowed_range"
+      )
+    }
+    if (!is.null(date_range) &&
+        (date_range[1] < allowed_range[1] || date_range[2] > allowed_range[2])) {
+      stop_filter_error(
+        "Choose dates within the release period.", field = "date_range"
       )
     }
   }
@@ -119,32 +153,119 @@ stop_rule_error <- function(message, rule_id = NULL, stage = "validation") {
 
 #' Construct a typed, independent rule result
 #'
-#' Use this to package an evaluated value for a card or export. The caller
-#' supplies a value that is already independent of the input table.
+#' Use this to return a result the app and report layer can present without
+#' rebuilding the `chain_rule_result` structure by hand. The result owns its
+#' value, so later changes to an input table cannot alter what a card or export
+#' already received.
 #'
-#' @param kind Declared result kind for presentation adapters.
+#' @param kind Declared result kind for presentation adapters (for example
+#'   `"table"`, `"values"`, `"plot_spec"`, `"unavailable"`, `"failed"`).
 #' @param value A table, list or plot specification owned by the result.
 #' @param rule_id Stable processing rule ID, or NULL.
 #' @param plot_type Optional generic chart identifier.
 #' @param totals Optional named headline values for KPI presentations.
+#' @param chart Optional pre-rendered chart object (for example a ggplot).
+#' @param message Optional safe display message for unavailable or failed
+#'   states.
 #' @return A `chain_rule_result` list with `kind`, `rule_id`, `value`,
-#'   `plot_type` and `totals`, in that entry order.
+#'   `plot_type`, `totals`, `chart` and `message`, in that entry order.
+#' @export
 #'
-#' @noRd
-rule_result <- function(kind, value, rule_id = NULL, plot_type = NULL,
-                        totals = NULL) {
+rule_result <- function(kind, value = NULL, rule_id = NULL, plot_type = NULL,
+                        totals = NULL, chart = NULL, message = NULL) {
+  if (!is.character(kind) || length(kind) != 1L || is.na(kind) ||
+      !nzchar(trimws(kind))) {
+    stop_rule_error(
+      "A rule result needs one non-empty character kind.",
+      rule_id = rule_id,
+      stage = "result"
+    )
+  }
+
   result <- list(
-    kind = kind,
+    kind = trimws(kind),
     rule_id = rule_id,
     value = value,
     plot_type = plot_type,
-    totals = totals
+    totals = totals,
+    chart = chart,
+    message = message
   )
   class(result) <- c("chain_rule_result", "list")
   result
 }
 
-# Fusen needs the @export text here to keep this internal help page.
+#' Construct an explicit unavailable rule result
+#'
+#' Use this when a source table, measure or extract is absent or uncaptured, so
+#' cards, CSV exports and PDF reports all present the same curated reason
+#' instead of guessing from column names or showing a zero count.
+#'
+#' @param rule_id Stable processing rule ID, or NULL.
+#' @param reason Safe, reader-facing explanation of why the result is
+#'   unavailable.
+#' @param value Optional replacement table or payload. Defaults to a one-row
+#'   `data.table` with `Status` and `Detail` columns.
+#' @param plot_type Optional plot identifier when used for a chart card.
+#' @param chart Optional placeholder chart object for plot cards.
+#' @return A `chain_rule_result` with `kind = "unavailable"`.
+#' @export
+#'
+unavailable_result <- function(rule_id = NULL,
+                               reason = "This result is unavailable.",
+                               value = NULL,
+                               plot_type = NULL,
+                               chart = NULL) {
+  safe_reason <- if (is.character(reason) && length(reason) == 1L &&
+                     !is.na(reason) && nzchar(trimws(reason))) {
+    trimws(reason)
+  } else {
+    "This result is unavailable."
+  }
+  payload <- if (is.null(value)) {
+    data.table::data.table(Status = "Unavailable", Detail = safe_reason)
+  } else {
+    value
+  }
+
+  rule_result(
+    kind = "unavailable",
+    value = payload,
+    rule_id = rule_id,
+    plot_type = plot_type,
+    chart = chart,
+    message = safe_reason
+  )
+}
+
+#' Construct a safe failed rule result
+#'
+#' Use this when a card calculation errors at runtime so sibling cards stay
+#' usable and raw error details never reach the screen or exports.
+#'
+#' @param rule_id Stable processing rule ID, or NULL.
+#' @param message Safe, generic reader-facing message (never a raw error
+#'   containing participant data).
+#' @return A `chain_rule_result` with `kind = "failed"` and `value = NULL`.
+#' @export
+#'
+failed_result <- function(rule_id = NULL,
+                          message = "This result could not be calculated.") {
+  safe_message <- if (is.character(message) && length(message) == 1L &&
+                      !is.na(message) && nzchar(trimws(message))) {
+    trimws(message)
+  } else {
+    "This result could not be calculated."
+  }
+
+  rule_result(
+    kind = "failed",
+    value = NULL,
+    rule_id = rule_id,
+    message = safe_message
+  )
+}
+
 #' Parse legacy metadata into named settings
 #'
 #' Use this to read a saved rule's comma-separated metadata as named values.
@@ -156,6 +277,7 @@ rule_result <- function(kind, value, rule_id = NULL, plot_type = NULL,
 #' @return Named character values in first-occurrence order. Parts without
 #'   `key:value` syntax are retained under their position for validation.
 #'
+#' @noRd
 parse_rule_settings <- function(value) {
   if (is.null(value) || length(value) == 0L || is.na(value[[1L]]) ||
       !nzchar(trimws(value[[1L]]))) {
@@ -463,7 +585,11 @@ evaluate_rule <- function(rule, data, filters = NULL) {
         stop_rule_error("A filter field must identify one column.", rule_id)
       }
       validate_rule_fields(selected, field, filter_name, rule_id)
-      selected <- selected[which(as.character(selected[[field]]) %in% ids)]
+      # Evaluate the column lookup outside `[.data.table` so a data column
+      # literally named `field` (for example in query worklists) cannot shadow
+      # the local `field` variable inside the data.table frame.
+      keep_rows <- which(as.character(selected[[field]]) %in% ids)
+      selected <- selected[keep_rows]
     }
   }
   if (!is.null(filters$date_range)) {
@@ -692,7 +818,8 @@ evaluate_rule <- function(rule, data, filters = NULL) {
     grouped_fields <- unique(c(group_field, target_fields))
     # A missing date or numeric value cannot be placed on the line, so those
     # rows are dropped before counting.
-    observed <- selected[!is.na(selected[[target_fields]])]
+    keep_observed <- which(!is.na(selected[[target_fields]]))
+    observed <- selected[keep_observed]
     counts <- observed[, .(count = .N), by = grouped_fields]
     # `all:true` adds a combined series on top of the per-group series, which
     # is what lets a reader see the total alongside each site.
@@ -744,8 +871,9 @@ evaluate_rule <- function(rule, data, filters = NULL) {
     if (type == "barCatplot") {
       # A categorical bar counts rows per category. Missing categories are
       # left out because they are not a category a reader can act on.
+      keep_cat <- which(!is.na(selected[[target_fields]]))
       result <- selected[
-        !is.na(selected[[target_fields]]),
+        keep_cat,
         .(count = .N), by = target_fields
       ]
       return(rule_result("plot_spec", result, rule_id, "categorical_bar"))

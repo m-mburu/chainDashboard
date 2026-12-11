@@ -455,3 +455,78 @@ test_that("configured UI conditions require a resolvable parent in the tab", {
   layout$condition[2L] <- "input.parent > 1"
   expect_error(validate_ui_rules(layout), "supported equality condition")
 })
+
+test_that("compile_card_catalogue compiles settings, site_field=none and projections", {
+  cards <- data.frame(
+    section = c("Home", "Home", "Lab Reports|Results"),
+    view_id = c("home_headlines", "overview", "lab_results"),
+    view_title = c("Indicators", "Overview", "Lab results"),
+    card_id = c("adm_total", "site_table", "source_status"),
+    card_title = c("Admissions", "By site", "Source status"),
+    type = c("total", "table", "table"),
+    dataset = c("enrol", "enrol", "lab_sources"),
+    date_field = c("date_enrol", "date_enrol", ""),
+    where = c("box_color=green", "cohort=neonatal", "site_field=none"),
+    fields = c("n=Total", "site_code=Site|n=Admissions", "source=Extract|status=Status"),
+    note = c("Headline", "Site totals", "No site column"),
+    stringsAsFactors = FALSE
+  )
+  card_types <- data.frame(
+    type = c("total", "table"),
+    component_type = c("stat", "table"),
+    stringsAsFactors = FALSE
+  )
+
+  compiled <- compile_card_catalogue(cards, "study_a", "Study A", card_types)
+  expect_identical(compiled$project_id, "study_a")
+  expect_identical(names(compiled$rules), c("adm_total", "site_table", "source_status"))
+  expect_identical(compiled$rules$adm_total$site_field, "site_code")
+  expect_identical(compiled$rules$site_table$where, c("cohort", "neonatal"))
+  expect_null(compiled$rules$source_status$site_field)
+  expect_identical(compiled$views$home_headlines$components$adm_total_card$box_color, "green")
+  expect_true(compiled$views$home_headlines$headline)
+  expect_identical(compiled$views$lab_results$navigation_group, "Lab Reports")
+  expect_identical(compiled$views$lab_results$navigation_page, "Results")
+  expect_identical(compiled$views$lab_results$csv_component, "source_status_card")
+
+  # Reject unknown card type and duplicate card IDs.
+  bad_type <- cards
+  bad_type$type[[1L]] <- "unknown_type"
+  expect_error(
+    compile_card_catalogue(bad_type, "study_a", "Study A", card_types),
+    class = "chain_metadata_error"
+  )
+  dup_id <- cards
+  dup_id$card_id[[2L]] <- dup_id$card_id[[1L]]
+  expect_error(
+    compile_card_catalogue(dup_id, "study_a", "Study A", card_types),
+    class = "chain_metadata_error"
+  )
+})
+
+test_that("dashboard_pages groups views by page and merges headline strips", {
+  views <- list(
+    v2 = list(
+      id = "v2", title = "Second", navigation_group = "Reports",
+      navigation_page = "Summary", navigation_order = 2,
+      headline = FALSE, components = list(c2 = list(id = "c2"))
+    ),
+    v1 = list(
+      id = "v1", title = "Header", navigation_group = "Reports",
+      navigation_page = "Summary", navigation_order = 1,
+      headline = TRUE, components = list(c1 = list(id = "c1"))
+    ),
+    v3 = list(
+      id = "v3", title = "Standalone", navigation_order = 3,
+      headline = FALSE, components = list(c3 = list(id = "c3"))
+    )
+  )
+  pages <- dashboard_pages(views)
+  expect_identical(names(pages), c("page_1", "page_2"))
+  expect_identical(pages$page_1$title, "Summary")
+  expect_identical(pages$page_1$group, "Reports")
+  expect_identical(names(pages$page_1$headline$components), "c1")
+  expect_identical(names(pages$page_1$views), "v2")
+  expect_identical(pages$page_2$title, "Standalone")
+  expect_null(pages$page_2$headline)
+})

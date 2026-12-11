@@ -693,6 +693,326 @@ compile_ui_controls <- function(layout) {
   })
 }
 
+#' Collect ordered views under their rule-defined study pages
+#'
+#' Groups compiled dashboard views by `(navigation_group, navigation_page)` in
+#' `navigation_order`, merging any `headline = TRUE` views on the same page
+#' into one headline strip above the page's selectable tabs.
+#'
+#' @param views Named list of compiled views from [compile_dashboard()] or
+#'   [compile_card_catalogue()]. A view without a `navigation_page` defines its
+#'   own page using its `title`.
+#' @return Named list of page records (`page_1`, `page_2`, ...), each holding
+#'   `title`, `group`, `view_input`, `views` and optional `headline`.
+#' @export
+#'
+dashboard_pages <- function(views) {
+  if (!is.list(views) || is.data.frame(views)) {
+    stop_metadata_error("views must be a list of compiled dashboard views.")
+  }
+  if (!length(views)) {
+    return(list())
+  }
+
+  positions <- vapply(views, function(view) {
+    order_val <- view[["navigation_order"]]
+    if (is.null(order_val) || !length(order_val)) Inf else as.numeric(order_val[[1L]])
+  }, numeric(1))
+  views <- views[order(positions)]
+
+  titles <- vapply(views, function(view) {
+    page_title <- view[["navigation_page"]]
+    if (is.null(page_title) || !length(page_title) || !nzchar(page_title[[1L]])) {
+      as.character(view[["title"]][[1L]])
+    } else {
+      as.character(page_title[[1L]])
+    }
+  }, character(1))
+
+  groups <- vapply(views, function(view) {
+    group_val <- view[["navigation_group"]]
+    if (is.null(group_val) || !length(group_val)) "" else as.character(group_val[[1L]])
+  }, character(1))
+
+  paths <- unique(data.frame(
+    group = groups,
+    title = titles,
+    stringsAsFactors = FALSE
+  ))
+  page_ids <- paste0("page_", seq_len(nrow(paths)))
+
+  pages <- Map(function(group, title, id) {
+    page_views <- views[titles == title & groups == group]
+    is_headline <- vapply(page_views, function(view) {
+      isTRUE(view[["headline"]])
+    }, logical(1))
+
+    headline <- NULL
+    if (any(is_headline)) {
+      headers <- page_views[is_headline]
+      headline <- headers[[1L]]
+      headline$components <- do.call(
+        c, unname(lapply(headers, `[[`, "components"))
+      )
+    }
+
+    list(
+      title = title,
+      group = group,
+      view_input = paste0(id, "_view"),
+      views = page_views[!is_headline],
+      headline = headline
+    )
+  }, paths$group, paths$title, page_ids)
+
+  stats::setNames(pages, page_ids)
+}
+
+#' Parse pipe-separated `key=value` catalogue settings
+#'
+#' @param value Scalar character string from a catalogue `where` column.
+#' @param card_id Card identifier used in error messages.
+#' @return Named character vector of cleaned setting keys and values.
+#' @noRd
+#'
+parse_catalogue_settings <- function(value, card_id) {
+  if (is.null(value) || length(value) != 1L || is.na(value) ||
+      !nzchar(trimws(value))) {
+    return(character())
+  }
+
+  parts <- trimws(strsplit(as.character(value), "|", fixed = TRUE)[[1L]])
+  parts <- parts[nzchar(parts)]
+  if (!length(parts)) {
+    return(character())
+  }
+  if (any(!grepl("=", parts, fixed = TRUE))) {
+    stop_metadata_error(
+      "Card ", card_id, " setting must use key=value syntax."
+    )
+  }
+
+  keys <- trimws(sub("=.*$", "", parts))
+  vals <- trimws(sub("^[^=]*=", "", parts))
+  keys <- gsub("[^A-Za-z0-9_]+", "_", keys)
+  if (any(!nzchar(keys))) {
+    stop_metadata_error(
+      "Card ", card_id, " has a setting with a blank key."
+    )
+  }
+  stats::setNames(vals, keys)
+}
+
+#' Compile a study card catalogue into CHAIN rules and views
+#'
+#' Translates one validated card catalogue (from [read_study_rules_csv()] or
+#' [read_study_rules_db()]) and a study-supplied `card_types` mapping into the
+#' list accepted by [compile_dashboard()]. Both NeoKPN and NeoBAC 2 share this
+#' compiler so catalogue parsing, `where` settings, `site_field` scoping and
+#' view assembly stay in one place.
+#'
+#' @param cards Data frame containing one row per dashboard card.
+#' @param project_id Stable study identifier expected in the release manifest.
+#' @param title Study title displayed in the dashboard header.
+#' @param card_types Data frame declaring supported card types with columns
+#'   `type` and `component_type` (`"stat"`, `"plot"`, or `"table"`), plus
+#'   optional `height`, `width`, `field` and `projection_on_plot` columns.
+#' @param default_site_field Default site column name attached to each rule,
+#'   unless overridden by `site_field=...` (or omitted with `site_field=none`)
+#'   in the card's `where` settings.
+#' @param headline_view_id View ID marked as `headline = TRUE`.
+#' @param csv_component_types Component types eligible to become a view's
+#'   default `csv_component`.
+#' @return A named list (`project_id`, `title`, `rules`, `views`) ready for
+#'   [compile_dashboard()].
+#' @export
+#'
+compile_card_catalogue <- function(cards,
+                                   project_id,
+                                   title,
+                                   card_types,
+                                   default_site_field = "site_code",
+                                   headline_view_id = "home_headlines",
+                                   csv_component_types = c("table", "plot")) {
+  check_metadata_ids(project_id, "project_id", size = 1L)
+  check_metadata_ids(title, "title", size = 1L)
+
+  required_card_cols <- c(
+    "section", "view_id", "view_title", "card_id", "card_title",
+    "type", "dataset", "date_field", "fields", "note"
+  )
+  if (!is.data.frame(cards) || !nrow(cards) ||
+      !all(required_card_cols %in% names(cards))) {
+    stop_metadata_error(
+      "cards must be a non-empty data frame with the required catalogue columns."
+    )
+  }
+
+  if (!is.data.frame(card_types) || !nrow(card_types) ||
+      !all(c("type", "component_type") %in% names(card_types))) {
+    stop_metadata_error(
+      "card_types must be a data frame with type and component_type columns."
+    )
+  }
+  check_unique_metadata_ids(as.character(card_types$type), "card_types$type")
+  allowed_comp_types <- c("stat", "plot", "table")
+  if (any(!as.character(card_types$component_type) %in% allowed_comp_types)) {
+    stop_metadata_error(
+      "card_types$component_type must be one of stat, plot or table."
+    )
+  }
+
+  card_ids <- as.character(cards$card_id)
+  check_unique_metadata_ids(card_ids, "cards$card_id")
+
+  unknown_types <- setdiff(as.character(cards$type), as.character(card_types$type))
+  if (length(unknown_types) > 0L) {
+    stop_metadata_error(
+      "cards$type contains unsupported types: ",
+      paste(unknown_types, collapse = ", "), "."
+    )
+  }
+
+  type_index <- match(as.character(cards$type), as.character(card_types$type))
+  has_where <- "where" %in% names(cards)
+  has_height <- "height" %in% names(card_types)
+  has_width <- "width" %in% names(card_types)
+  has_field <- "field" %in% names(card_types)
+  has_plot_proj <- "projection_on_plot" %in% names(card_types)
+
+  rules <- list()
+  views <- list()
+
+  for (index in seq_len(nrow(cards))) {
+    card <- cards[index, , drop = FALSE]
+    spec <- card_types[type_index[[index]], , drop = FALSE]
+    card_id <- as.character(card$card_id[[1L]])
+    card_type <- as.character(card$type[[1L]])
+    comp_type <- as.character(spec$component_type[[1L]])
+
+    field_entries <- strsplit(
+      as.character(card$fields[[1L]]), "|", fixed = TRUE
+    )[[1L]]
+    field_names <- sub("=.*$", "", field_entries)
+    field_labels <- sub("^[^=]+=", "", field_entries)
+
+    raw_where <- if (has_where) as.character(card$where[[1L]]) else ""
+    settings <- parse_catalogue_settings(raw_where, card_id)
+
+    site_field <- default_site_field
+    if ("site_field" %in% names(settings)) {
+      override <- settings[["site_field"]]
+      site_field <- if (identical(tolower(override), "none") ||
+                        !nzchar(override)) {
+        NULL
+      } else {
+        override
+      }
+    }
+
+    rule <- list(
+      id = card_id,
+      type = "summary",
+      dataset = as.character(card$dataset[[1L]]),
+      return_fields = field_names,
+      card_type = card_type
+    )
+    if (!is.null(site_field) && nzchar(site_field)) {
+      rule$site_field <- site_field
+    }
+    date_field <- as.character(card$date_field[[1L]])
+    if (!is.na(date_field) && nzchar(trimws(date_field))) {
+      rule$date_field <- trimws(date_field)
+    }
+
+    extra_settings <- settings[setdiff(names(settings), "site_field")]
+    if (length(extra_settings) > 0L) {
+      rule <- c(rule, as.list(extra_settings))
+      # Preserve single key=value row-filter compatibility (used by NeoBAC 2).
+      if (length(extra_settings) == 1L &&
+          !names(extra_settings)[[1L]] %in% c("box_color")) {
+        rule$where <- c(
+          names(extra_settings)[[1L]],
+          unname(extra_settings[[1L]])
+        )
+      }
+    }
+    rules[[card_id]] <- rule
+
+    component_id <- paste0(card_id, "_card")
+    component <- list(
+      id = component_id,
+      type = comp_type,
+      title = as.character(card$card_title[[1L]]),
+      rule_id = card_id,
+      note = as.character(card$note[[1L]])
+    )
+    if ("box_color" %in% names(settings) && nzchar(settings[["box_color"]])) {
+      component$box_color <- settings[["box_color"]]
+    }
+
+    if (identical(comp_type, "stat")) {
+      stat_field <- if (has_field && !is.na(spec$field[[1L]]) &&
+                        nzchar(as.character(spec$field[[1L]]))) {
+        as.character(spec$field[[1L]])
+      } else {
+        "total"
+      }
+      stat_width <- if (has_width && !is.na(spec$width[[1L]])) {
+        as.integer(spec$width[[1L]])
+      } else {
+        4L
+      }
+      component$field <- stat_field
+      component$width <- stat_width
+    } else if (identical(comp_type, "plot")) {
+      if (has_height && !is.na(spec$height[[1L]]) &&
+          nzchar(as.character(spec$height[[1L]]))) {
+        component$height <- as.character(spec$height[[1L]])
+      }
+      keep_proj <- if (has_plot_proj) isTRUE(spec$projection_on_plot[[1L]]) else FALSE
+      if (keep_proj) {
+        component$projection <- stats::setNames(
+          lapply(field_labels, function(label) list(label = label)),
+          field_names
+        )
+      }
+    } else {
+      component$projection <- stats::setNames(
+        lapply(field_labels, function(label) list(label = label)),
+        field_names
+      )
+    }
+
+    view_id <- as.character(card$view_id[[1L]])
+    view_title <- as.character(card$view_title[[1L]])
+    navigation <- strsplit(
+      as.character(card$section[[1L]]), "|", fixed = TRUE
+    )[[1L]]
+    if (is.null(views[[view_id]])) {
+      views[[view_id]] <- list(
+        id = view_id,
+        title = view_title,
+        navigation_group = if (length(navigation) == 2L) navigation[[1L]] else "",
+        navigation_page = utils::tail(navigation, 1L),
+        navigation_label = view_title,
+        navigation_order = index,
+        headline = identical(view_id, headline_view_id),
+        components = list()
+      )
+    }
+
+    view <- views[[view_id]]
+    view$components[[component_id]] <- component
+    if (is.null(view$csv_component) && comp_type %in% csv_component_types) {
+      view$csv_component <- component_id
+    }
+    views[[view_id]] <- view
+  }
+
+  list(project_id = project_id, title = title, rules = rules, views = views)
+}
+
 #' Load and validate a UI rules CSV
 #'
 #' @param path A CSV path. UTF-8 files from Excel may have a byte-order mark.

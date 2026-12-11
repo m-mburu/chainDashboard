@@ -194,6 +194,14 @@ build_report <- function(view_snapshot) {
       return(section)
     }
 
+    if (inherits(value, "chain_rule_result") &&
+        identical(value$kind, "unavailable")) {
+      section$kind <- "unavailable"
+      section$status <- "unavailable"
+      section$message <- value$message
+      return(section)
+    }
+
     if (inherits(value, "chain_rule_result")) {
       section$kind <- value$kind
       section$plot_type <- value$plot_type
@@ -317,6 +325,101 @@ build_report <- function(view_snapshot) {
   )
   class(report) <- c("chain_report", "list")
   report
+}
+
+#' Resolve one headline or KPI scalar for both screen cards and PDF reports
+#'
+#' Reads one component from an evaluated result map using
+#' [resolve_component_result()], selects the configured `field` (or
+#' `total_field`) when a result holds multiple headline values, and returns
+#' `NULL` for failed, unavailable or missing results.
+#'
+#' @param results Named list of evaluated dashboard results.
+#' @param component Presentation component record with `id`, optional `rule_id`
+#'   and optional `field` or `total_field`.
+#' @return The display value for the component, or `NULL` when unavailable.
+#' @export
+#'
+component_display_value <- function(results, component) {
+  result <- resolve_component_result(results, component)
+  if (is.null(result) || inherits(result, "condition")) {
+    return(NULL)
+  }
+
+  field <- component[["field"]]
+  if (is.null(field)) {
+    field <- component[["total_field"]]
+  }
+
+  if (inherits(result, "chain_rule_result")) {
+    if (identical(result$kind, "failed") ||
+        identical(result$kind, "unavailable")) {
+      return(NULL)
+    }
+    if (!is.null(result$totals) && !is.null(field) &&
+        field %in% names(result$totals)) {
+      return(result$totals[[field]])
+    }
+    value <- result$value
+  } else {
+    value <- result
+  }
+
+  if (is.null(value) || inherits(value, "condition")) {
+    return(NULL)
+  }
+  if (is.list(value) && !is.data.frame(value) && !is.null(names(value)) &&
+      !is.null(field) && field %in% names(value)) {
+    return(value[[field]])
+  }
+  value
+}
+
+#' Resolve and format one component table for screen, CSV and PDF
+#'
+#' Resolves a table component through [resolve_component_result()], passes
+#' explicit unavailable-source markers (`kind = "unavailable"` or `Status`/
+#' `Detail`) through without raising a column-projection error, and formats
+#' data tables with [format_dashboard_table()] using the component's declared
+#' `projection`.
+#'
+#' @param results Named list of evaluated dashboard results.
+#' @param component Presentation component record with `id`, optional `rule_id`
+#'   and optional `projection`.
+#' @param unavailable Fallback returned when the result is missing, failed or
+#'   carries no data frame.
+#' @return A display-ready `data.frame`, or `unavailable`.
+#' @export
+#'
+component_display_table <- function(results, component, unavailable = NULL) {
+  result <- resolve_component_result(results, component)
+  if (is.null(result) || inherits(result, "condition")) {
+    return(unavailable)
+  }
+
+  is_unavail <- FALSE
+  table <- NULL
+  if (inherits(result, "chain_rule_result")) {
+    if (identical(result$kind, "failed")) {
+      return(unavailable)
+    }
+    is_unavail <- identical(result$kind, "unavailable") ||
+      isTRUE(result$unavailable)
+    if (is.data.frame(result$value)) {
+      table <- result$value
+    }
+  } else if (is.data.frame(result)) {
+    table <- result
+  }
+
+  if (is.null(table) || !is.data.frame(table)) {
+    return(unavailable)
+  }
+  if (is_unavail || identical(names(table), c("Status", "Detail"))) {
+    return(as.data.frame(table, stringsAsFactors = FALSE))
+  }
+
+  format_dashboard_table(table, projection = component[["projection"]])
 }
 
 #' Format a dashboard table for display and export
@@ -478,6 +581,166 @@ format_dashboard_table <- function(table, projection = NULL) {
   }
 
   table
+}
+
+#' Render a site scope as one filename-safe label
+#'
+#' @param sites Character vector of requested sites, or `"all"`.
+#' @return Sorted unique site codes joined with hyphens, or `"all"`.
+#' @export
+#'
+format_scope_label <- function(sites) {
+  if (length(sites) == 1L && identical(as.character(sites), "all")) {
+    return("all")
+  }
+  paste(sort(unique(as.character(sites))), collapse = "-")
+}
+
+#' Write the identity sidecar for a rendered scheduled report PDF
+#'
+#' Writes a JSON sidecar alongside `pdf_path` recording the release ID,
+#' reporting period, site scope, cut-off date and definition version so
+#' dashboards only serve artifacts matching the exact pinned release and
+#' authorised site scope.
+#'
+#' @param report Named list carrying `release_id`, `period_start`,
+#'   `period_end`, `sites`, `cut_off`, `definition_version` and optional
+#'   `status_date` and `identity`.
+#' @param pdf_path Path to the rendered PDF file.
+#' @return Sidecar JSON path, invisibly.
+#' @export
+#'
+write_report_artifact_identity <- function(report, pdf_path) {
+  sidecar <- sub("\\.pdf$", ".json", pdf_path)
+  metadata <- list(
+    release_id = report$release_id,
+    period_start = as.character(report$period_start),
+    period_end = as.character(report$period_end),
+    sites = format_scope_label(report$sites),
+    cut_off = as.character(report$cut_off),
+    status_date = as.character(report$status_date),
+    definition_version = report$definition_version,
+    identity = report$identity,
+    file = basename(pdf_path)
+  )
+  jsonlite::write_json(metadata, sidecar, auto_unbox = TRUE, pretty = TRUE)
+  invisible(sidecar)
+}
+
+#' Read and validate the identity sidecar of a scheduled report PDF
+#'
+#' @param pdf_path Candidate PDF path.
+#' @return Validated identity metadata list including `path`, or `NULL` when
+#'   the sidecar is missing, unreadable or incomplete.
+#' @export
+#'
+read_report_artifact_identity <- function(pdf_path) {
+  sidecar <- sub("\\.pdf$", ".json", pdf_path)
+  if (!file.exists(sidecar)) {
+    return(NULL)
+  }
+  metadata <- tryCatch(
+    jsonlite::read_json(sidecar, simplifyVector = TRUE),
+    error = function(error) NULL
+  )
+  required <- c(
+    "release_id", "period_start", "period_end", "sites", "cut_off",
+    "definition_version"
+  )
+  if (is.null(metadata) || !all(required %in% names(metadata)) ||
+      any(vapply(metadata[required], function(value) {
+        length(value) != 1L || is.na(value)
+      }, logical(1)))) {
+    return(NULL)
+  }
+  metadata$path <- pdf_path
+  metadata
+}
+
+#' Find a prepared report PDF matching the pinned release and site scope
+#'
+#' Matches candidate PDFs by their authoritative JSON sidecar rather than by
+#' filename alone, so a report from a different release or broader site scope
+#' is never substituted.
+#'
+#' @param report_dir Directory holding rendered PDFs and JSON sidecars.
+#' @param release_id Exact release ID served by the dashboard.
+#' @param sites Requested site scope, or `"all"`.
+#' @param available_sites Authorised sites in this worker's release.
+#' @param pattern Filename regex used to locate candidate PDFs.
+#' @param period_start Optional start date to require.
+#' @param period_end Optional end date to require.
+#' @return Matching artifact metadata list with `path` and `scope_note`, or
+#'   `NULL` when no matching verified PDF exists.
+#' @export
+#'
+find_report_artifact <- function(report_dir,
+                                 release_id,
+                                 sites,
+                                 available_sites = sites,
+                                 pattern = "\\.pdf$",
+                                 period_start = NULL,
+                                 period_end = NULL) {
+  if (!dir.exists(report_dir)) {
+    return(NULL)
+  }
+  if (length(release_id) != 1L || is.na(release_id) ||
+      !nzchar(trimws(release_id))) {
+    stop_report_error("A report artifact lookup needs one release ID.")
+  }
+  release_id <- trimws(release_id)
+
+  candidates <- list.files(report_dir, pattern = pattern, full.names = TRUE)
+  if (!length(candidates)) {
+    return(NULL)
+  }
+
+  requested_scope <- if (length(sites) == 1L &&
+      identical(as.character(sites), "all")) {
+    format_scope_label(available_sites)
+  } else {
+    format_scope_label(sites)
+  }
+
+  artifacts <- lapply(candidates, read_report_artifact_identity)
+  keep <- vapply(artifacts, function(artifact) {
+    if (is.null(artifact)) {
+      return(FALSE)
+    }
+    if (!identical(artifact$release_id, release_id)) {
+      return(FALSE)
+    }
+    if (!identical(artifact$sites, requested_scope)) {
+      return(FALSE)
+    }
+    if (!is.null(period_start) &&
+        !identical(as.character(artifact$period_start),
+          as.character(as.Date(period_start)))) {
+      return(FALSE)
+    }
+    if (!is.null(period_end) &&
+        !identical(as.character(artifact$period_end),
+          as.character(as.Date(period_end)))) {
+      return(FALSE)
+    }
+    file.exists(artifact$path)
+  }, logical(1))
+
+  matches <- artifacts[keep]
+  if (!length(matches)) {
+    return(NULL)
+  }
+
+  modified <- vapply(matches, function(artifact) {
+    file.info(artifact$path)$mtime
+  }, numeric(1))
+  chosen <- matches[[order(modified, decreasing = TRUE)[[1L]]]]
+  chosen$scope_note <- paste0(
+    "Release ", chosen$release_id,
+    " | Week ", chosen$period_start, " to ", chosen$period_end,
+    " | Sites ", gsub("-", ", ", chosen$sites, fixed = TRUE)
+  )
+  chosen
 }
 
 # Fusen needs the @export text here to keep this internal help page.
@@ -697,7 +960,14 @@ render_report_pdf <- function(report, output_file, draw_chart = NULL) {
     # Failed and unavailable sections print a fixed sentence. The raw error
     # is never printed, because it could contain participant values.
     content <- if (identical(section[["status"]], "unavailable")) {
-      "This result is unavailable for the selected snapshot."
+      if (is.character(section[["message"]]) &&
+          length(section[["message"]]) == 1L &&
+          !is.na(section[["message"]]) &&
+          nzchar(trimws(section[["message"]]))) {
+        paste("Unavailable:", trimws(section[["message"]]))
+      } else {
+        "This result is unavailable for the selected snapshot."
+      }
     } else if (identical(section[["status"]], "failed")) {
       "This result could not be calculated. Try the view again."
     } else if (identical(section[["kind"]], "values")) {

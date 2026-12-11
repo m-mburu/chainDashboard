@@ -111,3 +111,47 @@ testthat::test_that("layout scoring distinguishes zero from unavailable", {
     score_layout(list(unknown = 1), policy), class = "chain_layout_error"
   )
 })
+
+testthat::test_that("inspect_layout converts rectangles, scores populated views and ignores narrow stacking", {
+  components <- list(
+    list(id = "card_a", width = 6L),
+    list(id = "card_b", width = 6L)
+  )
+  obs <- list(
+    layout = data.frame(
+      id = c("card_a", "card_b"),
+      left = c(0, 608),
+      top = c(0, 0),
+      width = c(592, 592),
+      height = c(200, 200),
+      stringsAsFactors = FALSE
+    ),
+    container_width = 1200,
+    container_height = 600,
+    column_gap = 16,
+    overflow = 0L,
+    overflow_px = 0,
+    instability_ratio = 0,
+    time_to_ready_ms = 200
+  )
+  res <- inspect_layout(obs, components)
+  testthat::expect_true(res$validation$valid)
+  testthat::expect_identical(res$cells$width, c(6L, 6L))
+  testthat::expect_length(res$width_mismatches, 0L)
+  testthat::expect_true(res$score$complete)
+
+  # Narrow screen stacking (<= 480 px) should not report width mismatches.
+  narrow_obs <- obs
+  narrow_obs$container_width <- 420
+  narrow_obs$layout$left <- c(0, 0)
+  narrow_obs$layout$top <- c(0, 210)
+  narrow_obs$layout$width <- c(420, 420)
+  narrow_res <- inspect_layout(narrow_obs, components)
+  testthat::expect_length(narrow_res$width_mismatches, 0L)
+
+  # Empty view returns score = NULL.
+  empty_obs <- obs
+  empty_obs$layout <- obs$layout[0L, , drop = FALSE]
+  empty_res <- inspect_layout(empty_obs, list())
+  testthat::expect_null(empty_res$score)
+})

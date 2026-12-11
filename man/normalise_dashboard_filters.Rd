@@ -7,7 +7,9 @@
 normalise_dashboard_filters(
   site_ids = NULL,
   date_range = NULL,
-  event_ids = NULL
+  event_ids = NULL,
+  allowed_sites = NULL,
+  allowed_range = NULL
 )
 }
 \arguments{
@@ -18,6 +20,14 @@ authorised sites.}
 
 \item{event_ids}{Character vector of authorised event IDs, or NULL for all
 authorised events.}
+
+\item{allowed_sites}{Optional character vector of permitted site IDs. When
+supplied, any selected \code{site_ids} outside this set raises a
+\code{chain_filter_error} on \code{field = "site_ids"}.}
+
+\item{allowed_range}{Optional two-element ordered \code{Date} vector giving the
+inclusive release bounds. When supplied, a \code{date_range} outside those
+bounds raises a \code{chain_filter_error} on \code{field = "date_range"}.}
 }
 \value{
 A named list containing the site IDs, date range and event IDs.
