@@ -187,3 +187,105 @@ testthat::test_that("ambiguous joins cannot expand candidate rows", {
     "links.*form_code", class = "chain_data_quality_error"
   )
 })
+
+testthat::test_that("codebook explorer helpers choose, deduplicate and summarise numeric fields", {
+  dict <- data.frame(
+    form_name = c("enrol", "enrol", "enrol"),
+    variable_field_name = c("sex_adm", "birth_weight_adm", "notes"),
+    field_type = c("radio", "text", "text"),
+    field_label = c("Sex", "Birth weight", "Free text"),
+    text_validation_type = c("", "integer", ""),
+    stringsAsFactors = FALSE
+  )
+  cat_ch <- codebook_variable_choices(dict, "enrol", "categorical")
+  num_ch <- codebook_variable_choices(dict, "enrol", "numeric")
+  testthat::expect_identical(unname(cat_ch), "sex_adm")
+  testthat::expect_identical(unname(num_ch), "birth_weight_adm")
+
+  eval_dt <- data.table::data.table(
+    form_name = "enrol",
+    variable_field_name = "birth_weight_adm",
+    site_code = c("Kilifi", "Kilifi", "Mbagathi", "Mbagathi"),
+    record_key = c("001", "001", "002", "003"),
+    repeat_instance = c(1L, 2L, 1L, 1L),
+    raw_value = c("2500", "2800", "46000", ""),
+    evaluation_state = c("present", "present", "present", "missing_required")
+  )
+  dedup <- select_codebook_variable_rows(eval_dt, "enrol", "birth_weight_adm")
+  testthat::expect_identical(nrow(dedup), 3L)
+  testthat::expect_identical(dedup[record_key == "001", raw_value], "2800")
+
+  res_plaus <- summarise_codebook_numeric(
+    dedup, bounds = c(300, 6500), range_mode = "plausible"
+  )
+  testthat::expect_identical(nrow(res_plaus$plotted), 1L)
+  testthat::expect_identical(res_plaus$summary[site_code == "Mbagathi", out_of_range_n], 1L)
+  testthat::expect_identical(res_plaus$summary[site_code == "Mbagathi", blank_n], 1L)
+
+  res_all <- summarise_codebook_numeric(
+    dedup, bounds = c(300, 6500), range_mode = "all"
+  )
+  testthat::expect_identical(nrow(res_all$plotted), 2L)
+})
+
+testthat::test_that("attach_codebook_split_variable and summarise_codebook_categorical stratify across forms", {
+  eval_all <- data.table::data.table(
+    form_name = c("enrol", "enrol", "enrol", "disch", "disch", "disch"),
+    variable_field_name = c("sex_adm", "sex_adm", "sex_adm",
+                            "outcome_disch", "outcome_disch", "outcome_disch"),
+    site_code = c("Kilifi", "Kilifi", "Mbagathi", "Kilifi", "Kilifi", "Mbagathi"),
+    record_key = c("001", "002", "003", "001", "002", "003"),
+    repeat_instance = c(1L, 1L, 1L, 1L, 1L, 1L),
+    raw_value = c("1", "2", "1", "1", "3", "1"),
+    evaluation_state = rep("present", 6L)
+  )
+  choices <- data.frame(
+    variable_field_name = c("sex_adm", "sex_adm", "outcome_disch", "outcome_disch"),
+    raw_code = c("1", "2", "1", "3"),
+    label = c("Male", "Female", "Discharged", "Died"),
+    choice_order = c(1L, 2L, 1L, 2L),
+    stringsAsFactors = FALSE
+  )
+
+  sex_rows <- select_codebook_variable_rows(eval_all, "enrol", "sex_adm")
+  split_rows <- attach_codebook_split_variable(
+    sex_rows, eval_dt = eval_all, choices_dt = choices, split_var = "outcome_disch"
+  )
+  testthat::expect_identical(split_rows$split_group, c("Discharged", "Died", "Discharged"))
+
+  cat_res <- summarise_codebook_categorical(
+    split_rows, choices_dt = choices, variable_name = "sex_adm",
+    group_col = "split_group"
+  )
+  testthat::expect_identical(cat_res$overall$label, c("Male", "Female"))
+  testthat::expect_identical(cat_res$by_group[split_group == "Discharged" & label == "Male", n], 2L)
+  testthat::expect_identical(cat_res$summary[split_group == "Died", answered_n], 1L)
+})
+
+testthat::test_that("summarise_variable_completeness_matrix excludes not_applicable from denominators", {
+  eval_dt <- data.table::data.table(
+    form_name = "enrol",
+    variable_field_name = c("dob", "dob", "dob", "weight", "weight", "weight"),
+    site_code = c("Kilifi", "Kilifi", "Mbagathi", "Kilifi", "Kilifi", "Mbagathi"),
+    record_key = c("001", "002", "003", "001", "002", "003"),
+    repeat_instance = c(1L, 1L, 1L, 1L, 1L, 1L),
+    evaluation_state = c(
+      "present", "missing_required", "present",
+      "present", "not_applicable", "present"
+    )
+  )
+  wide <- summarise_variable_completeness_matrix(
+    eval_dt,
+    variables = c("dob", "weight"),
+    variable_labels = c(dob = "Date of birth", weight = "Admission weight")
+  )
+  testthat::expect_identical(wide$variable_field_name, c("dob", "weight"))
+  testthat::expect_identical(wide$overall_applicable_n, c(3L, 2L))
+  testthat::expect_identical(wide$overall_present_n, c(2L, 2L))
+  testthat::expect_equal(wide$overall_completeness_pct, c(66.7, 100.0))
+
+  long <- summarise_variable_completeness_matrix(
+    eval_dt, variables = c("dob", "weight"), format = "long"
+  )
+  testthat::expect_true(all(c("Kilifi", "Mbagathi", "All") %in% long$site_code))
+})

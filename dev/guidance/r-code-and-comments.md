@@ -93,6 +93,43 @@ Attribute a published method to its source, describe study rules as approved
 configuration and describe safeguards as application behaviour. Preserve
 input state and report denominators explicitly. [Roxygen2 function documentation](https://roxygen2.r-lib.org/articles/rd.html) · [MIT 6.005 specifications](https://ocw.mit.edu/ans7870/6/6.005/s16/classes/07-designing-specs/)
 
+### Write comments from the reader's point of view
+
+Start the function description with the whole job: which dashboard question
+it answers, what one input row represents, what it returns, and which view or
+export uses the result. Then trace one fictional record through the main
+stages. At each consequential step, ask what happens to that record and how
+the next step uses it. Check the explanation against the code, its caller and
+the input shape before writing it as a fact.
+
+Put a short comment directly above each meaningful stage. Begin with the
+study action, such as "Keep", "Match", "Count" or "Classify". Explain the
+rule or assumption, then the effect on a worklist, count or display. Name
+the fields that make a match safe, the unit being counted, the denominator
+of a rate, and the treatment of missing or unknown values where these
+change the meaning. Explain a check by saying which misleading result or
+failure it prevents. One comment can cover several related lines; do not
+translate every R expression into English.
+
+For example, a scheduled visit recorded on 1 May should still be outstanding
+in a worklist dated 30 April. The comment in
+[the visit worklist flat](../events/flat_visit_worklists.Rmd) explains that
+reporting rule and when the visit becomes completed:
+
+```r
+# Count a visit as completed only if it was recorded on or before the
+# reporting date. A visit recorded on 1 May is not counted on 30 April and
+# only becomes "Completed late" once the reporting date reaches 1 May.
+observed <- is.finite(visits$actual_date) & visits$actual_date <= as_of
+```
+
+For a summary, make the change in unit explicit: the worklist has one row
+per visit instance, while the summary has one row per site and event. A
+participant with several expected events contributes several visit counts;
+an unknown eligibility stays out of `expected_visits` but remains visible in
+`unknown_status`. These facts let a data manager interpret the displayed
+counts without having to reconstruct the grouping code.
+
 ## Complete function example
 
 `weighted_midrank()` in `recursive_partitioning_paper/RDC_l_index_analysis.Rmd`

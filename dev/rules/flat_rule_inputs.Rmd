@@ -171,3 +171,230 @@ testthat::test_that("malformed source dates raise a rule error", {
   )
 })
 ```
+
+## Declarative page-level control filters
+
+```{r function-control_choices}
+#' Build a deterministic named choice vector for a filter control
+#'
+#' Extracts unique non-blank values from a released column, sorts them, applies
+#' optional human-readable labels, and prepends an explicit "all" sentinel.
+#'
+#' @param values Vector of raw values from a released table column.
+#' @param all_label Display label for the unrestricted selection.
+#' @param labels Optional named character vector mapping raw values to display
+#'   labels.
+#' @param all_value Sentinel value representing no restriction (default
+#'   `"__all__"`).
+#' @return Named character vector suitable for `shiny::selectInput(choices = )`.
+#' @export
+#' @filename rule_inputs
+control_choices <- function(values,
+                            all_label = "All",
+                            labels = NULL,
+                            all_value = "__all__") {
+  raw <- as.character(values)
+  vals <- sort(unique(raw[!is.na(raw) & nzchar(trimws(raw))]))
+  display <- if (!is.null(labels) && length(labels) > 0L) {
+    ifelse(vals %in% names(labels), unname(labels[vals]), vals)
+  } else {
+    vals
+  }
+  c(stats::setNames(all_value, all_label), stats::setNames(vals, display))
+}
+```
+
+```{r function-apply_control_filters}
+#' Apply declarative page-level control filters to a rule table
+#'
+#' Evaluates a list of plain filter specifications against the active control
+#' values so the on-screen table and its CSV export always share one filtering
+#' implementation.
+#'
+#' @param data Data frame or `data.table` already scoped by site and period.
+#' @param filter_specs List of filter specifications. Each entry is a list with
+#'   `control` (control ID), `field` (column name in `data`), and optional `op`
+#'   (`"eq"`, `"overdue_days"`, `"nonzero"`, or `"pattern"`). Optional `values`
+#'   maps sentinel keys to vectors of matching values for `"eq"`; optional
+#'   `patterns` maps keys to regex strings (or `list(pattern, invert)`) for
+#'   `"pattern"`; optional `allowed` restricts accepted control values.
+#' @param controls Named list of active control values from the UI.
+#' @param as_of Reference `Date` (for example the release status date) used by
+#'   `"overdue_days"` bands.
+#' @param all_value Sentinel value meaning no restriction (default `"__all__"`).
+#' @return Filtered subset of `data`, preserving columns, class and row order.
+#' @export
+#' @filename rule_inputs
+apply_control_filters <- function(data,
+                                  filter_specs,
+                                  controls,
+                                  as_of = NULL,
+                                  all_value = "__all__") {
+  stop_ctrl_filter <- function(message, field) {
+    stop(errorCondition(message, class = "chain_filter_error", field = field))
+  }
+
+  if (!is.data.frame(data)) {
+    stop(errorCondition(
+      "data must be a data frame.", class = "chain_rule_error"
+    ))
+  }
+  if (!length(filter_specs) || !length(controls) || !nrow(data)) {
+    return(data)
+  }
+
+  keep <- rep(TRUE, nrow(data))
+
+  for (spec in filter_specs) {
+    ctrl_id <- spec[["control"]]
+    field <- spec[["field"]]
+    op <- if (is.null(spec[["op"]])) "eq" else spec[["op"]]
+    val <- controls[[ctrl_id]]
+
+    if (is.null(val) || length(val) != 1L || is.na(val)) {
+      next
+    }
+    val_chr <- as.character(val)
+    if (!nzchar(val_chr) || identical(val_chr, all_value)) {
+      next
+    }
+
+    if (!is.null(spec[["allowed"]]) && !val_chr %in% spec[["allowed"]]) {
+      stop_ctrl_filter(
+        paste0("Unsupported filter selection for ", ctrl_id, "."),
+        field = ctrl_id
+      )
+    }
+    if (!field %in% names(data)) {
+      next
+    }
+
+    col_vals <- data[[field]]
+    if (identical(op, "eq")) {
+      alias_map <- spec[["values"]]
+      targets <- if (!is.null(alias_map) && val_chr %in% names(alias_map)) {
+        as.character(alias_map[[val_chr]])
+      } else {
+        val_chr
+      }
+      keep <- keep & !is.na(col_vals) & (as.character(col_vals) %in% targets)
+    } else if (identical(op, "overdue_days")) {
+      min_days <- suppressWarnings(as.numeric(val_chr))
+      if (!is.finite(min_days) || min_days < 0) {
+        stop_ctrl_filter(
+          paste0("Invalid overdue threshold for ", ctrl_id, "."),
+          field = ctrl_id
+        )
+      }
+      if (!is.null(as_of)) {
+        due <- as.Date(col_vals)
+        days_late <- as.numeric(as.Date(as_of) - due)
+        keep <- keep & !is.na(days_late) & (days_late > min_days)
+      }
+    } else if (identical(op, "nonzero")) {
+      if (identical(val_chr, "nonzero")) {
+        keep <- keep & !is.na(col_vals) & (as.numeric(col_vals) > 0)
+      }
+    } else if (identical(op, "pattern")) {
+      patterns <- spec[["patterns"]]
+      if (is.null(patterns) || !val_chr %in% names(patterns)) {
+        stop_ctrl_filter(
+          paste0("Unsupported pattern filter selection for ", ctrl_id, "."),
+          field = ctrl_id
+        )
+      }
+      entry <- patterns[[val_chr]]
+      pat <- if (is.list(entry)) entry[["pattern"]] else as.character(entry)
+      inv <- if (is.list(entry)) isTRUE(entry[["invert"]]) else FALSE
+      matched <- grepl(pat, as.character(col_vals), ignore.case = TRUE)
+      if (inv) {
+        matched <- !matched
+      }
+      keep <- keep & !is.na(col_vals) & matched
+    } else {
+      stop(errorCondition(
+        paste0("Unsupported filter operation: ", op, "."),
+        class = "chain_rule_error"
+      ))
+    }
+  }
+
+  data[which(keep), , drop = FALSE]
+}
+```
+
+```{r tests-apply_control_filters}
+testthat::test_that("control_choices sorts values, labels them and prepends All", {
+  ch <- control_choices(
+    c("due_missing", NA, "", "completed", "completed"),
+    all_label = "All states",
+    labels = c(completed = "Completed", due_missing = "Due and missing")
+  )
+  testthat::expect_identical(
+    ch,
+    c("All states" = "__all__", "Completed" = "completed",
+      "Due and missing" = "due_missing")
+  )
+})
+
+testthat::test_that("apply_control_filters supports eq, overdue_days, nonzero and pattern", {
+  df <- data.table::data.table(
+    id = 1:4,
+    form = c("Neonatal discharge", "Neonatal enrolment", "Maternal screening", "Day 7 review"),
+    due_date = as.Date(c("2026-11-01", "2026-12-01", "2026-10-01", "2026-12-08")),
+    open_cases_n = c(5L, 0L, 12L, 3L),
+    issue = c("Discharge date precedes enrolment", "Birth weight outside plausible range",
+              "Missing decision", "Overdue")
+  )
+
+  # Equality + multi-value alias
+  eq_spec <- list(list(
+    control = "form_ctrl",
+    field = "form",
+    op = "eq",
+    values = list(adm_disch = c("Neonatal discharge", "Neonatal enrolment"))
+  ))
+  res_eq <- apply_control_filters(df, eq_spec, list(form_ctrl = "adm_disch"))
+  testthat::expect_identical(res_eq$id, c(1L, 2L))
+
+  # Overdue days band
+  od_spec <- list(list(control = "band", field = "due_date", op = "overdue_days"))
+  res_od <- apply_control_filters(
+    df, od_spec, list(band = "30"), as_of = as.Date("2026-12-09")
+  )
+  testthat::expect_identical(res_od$id, c(1L, 3L))
+
+  # Nonzero
+  nz_spec <- list(list(control = "nz", field = "open_cases_n", op = "nonzero"))
+  res_nz <- apply_control_filters(df, nz_spec, list(nz = "nonzero"))
+  testthat::expect_identical(res_nz$id, c(1L, 3L, 4L))
+
+  # Pattern with invert
+  pat_spec <- list(list(
+    control = "cohort",
+    field = "form",
+    op = "pattern",
+    patterns = list(
+      maternal = "^Maternal",
+      neonatal = list(pattern = "^Maternal", invert = TRUE)
+    )
+  ))
+  testthat::expect_identical(
+    apply_control_filters(df, pat_spec, list(cohort = "maternal"))$id, 3L
+  )
+  testthat::expect_identical(
+    apply_control_filters(df, pat_spec, list(cohort = "neonatal"))$id,
+    c(1L, 2L, 4L)
+  )
+
+  # Reject unknown selection when allowed is specified
+  strict_spec <- list(list(
+    control = "form_ctrl", field = "form", op = "eq",
+    allowed = c("Neonatal discharge", "Day 7 review")
+  ))
+  testthat::expect_error(
+    apply_control_filters(df, strict_spec, list(form_ctrl = "Bogus")),
+    class = "chain_filter_error"
+  )
+})
+```

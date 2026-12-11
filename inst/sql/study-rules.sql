@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS dash_study_rules (
+  project_id BIGINT UNSIGNED NOT NULL,
+  revision INT UNSIGNED NOT NULL,
+  rules_csv MEDIUMTEXT NOT NULL,
+  PRIMARY KEY (project_id)
+) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4;

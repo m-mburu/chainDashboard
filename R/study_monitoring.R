@@ -218,6 +218,215 @@ summarise_enrolments <- function(records, reporting_period, site_month = NULL) {
   )
 }
 
+#' Summarise screening ineligibility and refusal reasons by site
+#'
+#' Counts how often each configured screening criterion or refusal reason is
+#' positive across screened participants, grouped by `group_col` plus `"All"`.
+#'
+#' @param screening_dt Data frame of screening records (one row per screened
+#'   participant).
+#' @param reason_cols Character vector of column names in `screening_dt`
+#'   representing binary screening reasons (`TRUE`/`FALSE`, `1`/`0`, or
+#'   `"Yes"`/`"No"`).
+#' @param group_col Grouping column name (default `"site_code"`).
+#' @param labels Optional named character vector mapping `reason_cols` to
+#'   human-readable labels.
+#' @return A `data.table` with `group_col`, `reason_code`, `reason_label`,
+#'   `screened_n`, `reason_n` and `reason_pct`.
+#' @export
+#'
+summarise_screening_reasons <- function(screening_dt,
+                                        reason_cols,
+                                        group_col = "site_code",
+                                        labels = NULL) {
+  reason_code <- reason_n <- .group_val <- .ord_n <- NULL
+  if (!is.data.frame(screening_dt) || !nrow(screening_dt) || !length(reason_cols)) {
+    out <- data.table::data.table(
+      site_code = character(),
+      reason_code = character(),
+      reason_label = character(),
+      screened_n = integer(),
+      reason_n = integer(),
+      reason_pct = numeric()
+    )
+    data.table::setnames(out, "site_code", group_col)
+    return(out)
+  }
+
+  dt <- data.table::copy(data.table::as.data.table(screening_dt))
+  present_cols <- intersect(as.character(reason_cols), names(dt))
+  if (!length(present_cols) || !(group_col %in% names(dt))) {
+    out <- data.table::data.table(
+      site_code = character(),
+      reason_code = character(),
+      reason_label = character(),
+      screened_n = integer(),
+      reason_n = integer(),
+      reason_pct = numeric()
+    )
+    data.table::setnames(out, "site_code", group_col)
+    return(out)
+  }
+
+  dt[, .group_val := as.character(get(group_col))]
+  dt[is.na(.group_val) | !nzchar(.group_val), .group_val := "Unknown"]
+
+  is_positive <- function(x) {
+    if (is.logical(x)) return(!is.na(x) & x)
+    if (is.numeric(x)) return(!is.na(x) & x == 1)
+    ch <- tolower(trimws(as.character(x)))
+    !is.na(ch) & ch %in% c("1", "yes", "true", "y", "checked")
+  }
+
+  summarise_one <- function(sub_dt, grp_name) {
+    n_scr <- nrow(sub_dt)
+    data.table::rbindlist(lapply(present_cols, function(col) {
+      rn <- sum(is_positive(sub_dt[[col]]))
+      lbl <- if (!is.null(labels) && col %in% names(labels)) {
+        as.character(labels[[col]])
+      } else {
+        col
+      }
+      data.table::data.table(
+        .group_val = grp_name,
+        reason_code = col,
+        reason_label = lbl,
+        screened_n = as.integer(n_scr),
+        reason_n = as.integer(rn),
+        reason_pct = if (n_scr > 0L) round(100 * rn / n_scr, 1) else NA_real_
+      )
+    }), use.names = TRUE)
+  }
+
+  groups <- sort(unique(dt$.group_val))
+  parts <- c(
+    list(summarise_one(dt, "All")),
+    lapply(groups, function(g) summarise_one(dt[.group_val == g], g))
+  )
+  res <- data.table::rbindlist(parts, use.names = TRUE)
+  all_ord <- res[.group_val == "All", .(reason_code, .ord_n = reason_n)]
+  res <- merge(res, all_ord, by = "reason_code", all.x = TRUE, sort = FALSE)
+  data.table::setorder(res, -`.ord_n`, reason_code, .group_val)
+  res[, .ord_n := NULL]
+  data.table::setnames(res, ".group_val", group_col)
+  data.table::setcolorder(res, c(
+    group_col, "reason_code", "reason_label",
+    "screened_n", "reason_n", "reason_pct"
+  ))
+  res
+}
+
+#' Build a publication-style baseline characteristics Table 1 by site
+#'
+#' Produces formatted median (IQR) rows for continuous variables and `n (pct%)`
+#' rows for categorical variables across `group_col` plus `"Overall"`.
+#'
+#' @param data_dt Data frame with one row per enrolled participant.
+#' @param spec List of variable definitions; each element is a named list with
+#'   `var` (column name), `label` (display label), `type` (`"continuous"` or
+#'   `"categorical"`), and optional `digits` (default `1L`).
+#' @param group_col Grouping column name (default `"site_code"`).
+#' @return A `data.table` with `variable`, `characteristic`, `level`,
+#'   `stat_type`, one formatted column per group, and `Overall`.
+#' @export
+#'
+summarise_baseline_table1 <- function(data_dt,
+                                      spec,
+                                      group_col = "site_code") {
+  .group_val <- NULL
+  if (!is.data.frame(data_dt) || !nrow(data_dt) || !length(spec) ||
+      !(group_col %in% names(data_dt))) {
+    return(data.table::data.table(
+      variable = character(),
+      characteristic = character(),
+      level = character(),
+      stat_type = character(),
+      Overall = character()
+    ))
+  }
+
+  dt <- data.table::copy(data.table::as.data.table(data_dt))
+  dt[, .group_val := as.character(get(group_col))]
+  dt[is.na(.group_val) | !nzchar(.group_val), .group_val := "Unknown"]
+  groups <- sort(unique(dt$.group_val))
+
+  fmt_cont <- function(vals, digits = 1L) {
+    x <- suppressWarnings(as.numeric(vals))
+    x <- x[is.finite(x)]
+    if (!length(x)) return("NA (n=0)")
+    q <- stats::quantile(x, probs = c(0.25, 0.5, 0.75), na.rm = TRUE, names = FALSE)
+    fmt <- paste0("%.", digits, "f (%.", digits, "f, %.", digits, "f)")
+    sprintf(fmt, q[[2L]], q[[1L]], q[[3L]])
+  }
+
+  fmt_cat <- function(vals, target_level) {
+    ch <- trimws(as.character(vals))
+    ch[is.na(ch) | !nzchar(ch)] <- "Missing"
+    denom <- length(ch)
+    n_hit <- sum(ch == target_level)
+    if (denom == 0L) return("0 (0.0%)")
+    sprintf("%d (%.1f%%)", n_hit, 100 * n_hit / denom)
+  }
+
+  # Header row showing N per site
+  n_row <- list(
+    variable = "_n",
+    characteristic = "Enrolled participants (N)",
+    level = "Total",
+    stat_type = "count"
+  )
+  for (g in groups) {
+    n_row[[g]] <- as.character(sum(dt$.group_val == g))
+  }
+  n_row[["Overall"]] <- as.character(nrow(dt))
+
+  rows <- list(data.table::as.data.table(n_row))
+
+  for (item in spec) {
+    var <- item$var
+    if (is.null(var) || !(var %in% names(dt))) next
+    lbl <- if (!is.null(item$label)) as.character(item$label) else var
+    vtype <- if (!is.null(item$type)) as.character(item$type) else "categorical"
+    digits <- if (!is.null(item$digits)) as.integer(item$digits) else 1L
+
+    if (identical(vtype, "continuous")) {
+      r <- list(
+        variable = var,
+        characteristic = lbl,
+        level = "Median (IQR)",
+        stat_type = "continuous"
+      )
+      for (g in groups) {
+        r[[g]] <- fmt_cont(dt[.group_val == g][[var]], digits = digits)
+      }
+      r[["Overall"]] <- fmt_cont(dt[[var]], digits = digits)
+      rows[[length(rows) + 1L]] <- data.table::as.data.table(r)
+    } else {
+      all_ch <- trimws(as.character(dt[[var]]))
+      all_ch[is.na(all_ch) | !nzchar(all_ch)] <- "Missing"
+      lvls <- sort(unique(all_ch))
+      if ("Missing" %in% lvls) {
+        lvls <- c(setdiff(lvls, "Missing"), "Missing")
+      }
+      for (lv in lvls) {
+        r <- list(
+          variable = var,
+          characteristic = lbl,
+          level = lv,
+          stat_type = "categorical"
+        )
+        for (g in groups) {
+          r[[g]] <- fmt_cat(dt[.group_val == g][[var]], lv)
+        }
+        r[["Overall"]] <- fmt_cat(dt[[var]], lv)
+        rows[[length(rows) + 1L]] <- data.table::as.data.table(r)
+      }
+    }
+  }
+
+  data.table::rbindlist(rows, use.names = TRUE, fill = TRUE)
+}
+
 # Fusen needs the @export text to keep this internal help page.
 #' Count progress through study milestones
 #'

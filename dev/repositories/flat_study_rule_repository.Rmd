@@ -1,0 +1,289 @@
+---
+title: "Study rule catalogues"
+output: html_document
+---
+
+Read one row per dashboard card. The CSV and MySQL paths use the same
+schema, values and card order. MySQL keys the entire catalogue by the ID
+already registered in the CHAIN project table.
+
+```{r function-parse_study_rules_csv}
+#' Parse one study rule catalogue
+#'
+#' @param csv One complete UTF-8 CSV document.
+#' @return A data frame in CSV order with character columns.
+#' @noRd
+#' @filename study_rule_repository
+parse_study_rules_csv <- function(csv) {
+  # Reject partial rows before an incomplete catalogue can replace the
+  # study's current rules.
+  invalid_csv <- function(condition) {
+    stop(errorCondition(
+      "Rules must be a complete UTF-8 CSV with one row per card.",
+      class = "chain_repository_error"
+    ))
+  }
+  if (!validUTF8(csv) || !nzchar(trimws(csv))) {
+    invalid_csv(NULL)
+  }
+
+  rules <- tryCatch(
+    utils::read.csv(
+      text = sub("^\uFEFF", "", csv),
+      colClasses = "character",
+      na.strings = character(),
+      check.names = FALSE,
+      fill = FALSE,
+      row.names = NULL
+    ),
+    error = invalid_csv,
+    warning = invalid_csv
+  )
+  required <- c(
+    "section", "view_id", "view_title", "card_id", "card_title", "type",
+    "dataset", "date_field", "where", "fields", "note"
+  )
+  if (anyDuplicated(names(rules)) || !setequal(names(rules), required)) {
+    stop(errorCondition(
+      "Rules CSV columns must match the study rule catalogue schema.",
+      class = "chain_repository_error"
+    ))
+  }
+
+  required_values <- c("view_id", "view_title", "card_id", "card_title",
+    "type", "dataset")
+  blank_values <- vapply(rules[required_values], function(column) {
+    anyNA(column) || any(!nzchar(trimws(column)))
+  }, logical(1))
+  if (!nrow(rules) || any(blank_values) || anyDuplicated(rules$card_id)) {
+    stop(errorCondition(
+      "Rules need a unique card ID and a view, title, type and dataset.",
+      class = "chain_repository_error"
+    ))
+  }
+
+  rules[required]
+}
+```
+
+```{r function-study_rules_csv_text}
+#' Read the complete UTF-8 text of a study rule file
+#'
+#' @param path Path to one study's rules CSV.
+#' @return One character string with line endings normalised to LF.
+#' @noRd
+#' @filename study_rule_repository
+study_rules_csv_text <- function(path) {
+  if (!is.character(path) || length(path) != 1L || is.na(path) ||
+      !file.exists(path) || dir.exists(path)) {
+    stop(errorCondition(
+      "Choose an existing study rules CSV file.",
+      class = "chain_repository_error"
+    ))
+  }
+
+  paste(readLines(path, encoding = "UTF-8", warn = FALSE), collapse = "\n")
+}
+```
+
+```{r function-read_study_rules_csv}
+#' Read a study's dashboard rules from CSV
+#'
+#' @param path Path to one study's rules.csv file.
+#' @return One row per card in file order. All columns are character,
+#'   including empty optional settings. An invalid catalogue raises
+#'   a `chain_repository_error`.
+#' @export
+#' @filename study_rule_repository
+read_study_rules_csv <- function(path) {
+  parse_study_rules_csv(study_rules_csv_text(path))
+}
+```
+
+```{r function-study_rule_record}
+#' Resolve one project and its stored catalogue
+#'
+#' @param connection Open DBI connection.
+#' @param project_dir CHAIN project directory name.
+#' @param table_prefix Dashboard table prefix.
+#' @return The project ID, quoted catalogue table name and selected DB row,
+#'   with zero rows if no catalogue has been imported.
+#' @noRd
+#' @filename study_rule_repository
+study_rule_record <- function(connection, project_dir, table_prefix) {
+  project <- read_legacy_project(
+    connection, project_dir = project_dir, table_prefix = table_prefix
+  )
+  if (!identical(as.character(project$project_dir[[1L]]), project_dir)) {
+    stop(errorCondition(
+      "Use the exact registered CHAIN project directory.",
+      class = "chain_repository_error"
+    ))
+  }
+
+  table <- legacy_db_table(connection, "study_rules", table_prefix)
+  query <- sprintf(
+    "SELECT rules_csv, revision FROM %s WHERE project_id = ?project_id",
+    table
+  )
+  project_id <- project$id[[1L]]
+  query <- DBI::sqlInterpolate(connection, query, project_id = project_id)
+  row <- DBI::dbGetQuery(connection, query)
+  list(project_id = project_id, table = table, row = row)
+}
+```
+
+```{r function-read_study_rules_db}
+#' Read the imported dashboard catalogue for one CHAIN study
+#'
+#' @param connection Open DBI connection with read access.
+#' @param project_dir Directory name registered in the CHAIN project table.
+#' @param table_prefix Dashboard table prefix used by this installation.
+#' @return A list with the parsed `rules` data frame and its `revision`.
+#'   A project without an imported catalogue raises `chain_repository_error`.
+#' @export
+#' @filename study_rule_repository
+read_study_rules_db <- function(connection,
+                                project_dir,
+                                table_prefix = "dash_") {
+  stored <- study_rule_record(connection, project_dir, table_prefix)$row
+  if (nrow(stored) != 1L) {
+    stop(errorCondition(
+      "No rule catalogue has been imported for this CHAIN project.",
+      class = "chain_repository_error"
+    ))
+  }
+
+  list(
+    rules = parse_study_rules_csv(stored$rules_csv[[1L]]),
+    revision = as.integer(stored$revision[[1L]])
+  )
+}
+```
+
+```{r function-update_study_rules_csv}
+#' Import a study rules CSV into the CHAIN dashboard database
+#'
+#' Validate the catalogue before creating or replacing the project's row in
+#' the study rules table. Importing identical text returns the current revision.
+#'
+#' @param connection Open DBI connection to the provisioned rules database.
+#'   The caller owns it and needs read, insert and update grants.
+#' @param project_dir Directory name registered in the CHAIN project table.
+#' @param csv_path Path to the reviewed study rules CSV.
+#' @param table_prefix Dashboard table prefix used by this installation.
+#' @return The positive integer revision stored for this project. A
+#'   concurrent change during the import raises an error and rolls back.
+#' @export
+#' @filename study_rule_repository
+update_study_rules_csv <- function(connection,
+                                   project_dir,
+                                   csv_path,
+                                   table_prefix = "dash_") {
+  csv <- study_rules_csv_text(csv_path)
+  parse_study_rules_csv(csv)
+
+  # Replace one complete catalogue inside a transaction. An existing
+  # catalogue can change only while its revision still matches the read.
+  DBI::dbWithTransaction(connection, {
+    stored <- study_rule_record(connection, project_dir, table_prefix)
+    row <- stored$row
+    if (nrow(row) == 0L) {
+      revision <- 1L
+      sql <- sprintf(paste(
+        "INSERT INTO %s (project_id, revision, rules_csv)",
+        "VALUES (?project_id, ?revision, ?csv)"
+      ), stored$table)
+      query <- DBI::sqlInterpolate(
+        connection, sql, project_id = stored$project_id,
+        revision = revision, csv = csv
+      )
+      DBI::dbExecute(connection, query)
+    } else {
+      revision <- as.integer(row$revision[[1L]])
+      if (!identical(csv, row$rules_csv[[1L]])) {
+        sql <- sprintf(paste(
+          "UPDATE %s SET rules_csv = ?csv, revision = revision + 1",
+          "WHERE project_id = ?project_id AND revision = ?revision"
+        ), stored$table)
+        query <- DBI::sqlInterpolate(
+          connection, sql, project_id = stored$project_id,
+          revision = revision, csv = csv
+        )
+        if (DBI::dbExecute(connection, query) != 1L) {
+          stop(errorCondition(
+            "Study rules changed during import. Review the current revision.",
+            class = "chain_repository_error"
+          ))
+        }
+        revision <- revision + 1L
+      }
+    }
+
+    revision
+  })
+}
+```
+
+```{r tests-update_study_rules_csv}
+testthat::test_that("the database stores complete catalogues per project", {
+  testthat::skip_if_not_installed("RSQLite")
+  connection <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+  withr::defer(DBI::dbDisconnect(connection))
+
+  DBI::dbWriteTable(connection, "dash_project", data.frame(
+    id = c(5L, 9L),
+    project_name = c("Fictional A", "Fictional B"),
+    project_dir = c("study_a", "study_b")
+  ))
+  DBI::dbExecute(connection, paste(
+    "CREATE TABLE dash_study_rules (project_id INTEGER PRIMARY KEY,",
+    "revision INTEGER NOT NULL, rules_csv TEXT NOT NULL)"
+  ))
+  testthat::expect_error(
+    read_study_rules_db(connection, "study_a"), class = "chain_repository_error"
+  )
+
+  csv_path <- withr::local_tempfile(fileext = ".csv")
+  header <- paste0(
+    "section,view_id,view_title,card_id,card_title,type,dataset,",
+    "date_field,where,fields,note"
+  )
+  first_card <- 'Home,entry,Enrolment,monthly,"Month, site",table,entry,,,id,'
+  second_card <- "Home,entry,Enrolment,screening,Screening,total,screening,,,,"
+  writeLines(c(header, first_card, second_card), csv_path)
+  imported <- read_study_rules_csv(csv_path)
+  testthat::expect_identical(imported$card_id, c("monthly", "screening"))
+  testthat::expect_identical(imported$card_title, c("Month, site", "Screening"))
+
+  testthat::expect_identical(
+    update_study_rules_csv(connection, "study_a", csv_path), 1L
+  )
+  testthat::expect_identical(
+    update_study_rules_csv(connection, "study_b", csv_path), 1L
+  )
+  testthat::expect_identical(
+    update_study_rules_csv(connection, "study_a", csv_path), 1L
+  )
+
+  # A rejected import leaves both studies on their saved catalogues.
+  writeLines(c(header, first_card, first_card), csv_path)
+  testthat::expect_error(
+    update_study_rules_csv(connection, "study_a", csv_path),
+    class = "chain_repository_error"
+  )
+  testthat::expect_identical(read_study_rules_db(connection, "study_a")$rules,
+    imported)
+  writeLines(c(header, second_card), csv_path)
+  testthat::expect_identical(
+    update_study_rules_csv(connection, "study_a", csv_path), 2L
+  )
+  testthat::expect_identical(read_study_rules_db(connection, "study_a")$revision,
+    2L)
+  testthat::expect_identical(
+    read_study_rules_db(connection, "study_a")$rules$card_id, "screening"
+  )
+  testthat::expect_identical(read_study_rules_db(connection, "study_b")$rules,
+    imported)
+})
+```
