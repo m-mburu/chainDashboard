@@ -148,6 +148,21 @@ flat_rule_repository.Rmd:
     overwrite: 'yes'
     clean: 'no'
     codecov: false
+flat_run_dashboard.Rmd:
+  path: dev/flat_run_dashboard.Rmd
+  state: active
+  R: R/run_dashboard.R
+  tests: tests/testthat/test-run_dashboard.R
+  vignettes: []
+  inflate:
+    flat_file: dev/flat_run_dashboard.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: ask
+    codecov: false
 flat_study_monitoring.Rmd:
   path: dev/study_monitoring/flat_study_monitoring.Rmd
   state: active

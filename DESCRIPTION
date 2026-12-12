@@ -16,6 +16,8 @@ Imports:
     graphics,
     grDevices,
     jsonlite,
+    rstudioapi,
+    shiny,
     stats,
     utils
 Suggests:
