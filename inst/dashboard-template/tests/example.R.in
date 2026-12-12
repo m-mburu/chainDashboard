@@ -1,0 +1,19 @@
+#' Supply synthetic site-day counts for the classroom exercise
+#'
+#' @return Three site-days containing seven admissions across two sites.
+example_release <- function() {
+  daily <- data.frame(
+    site_code = c("A", "A", "B"),
+    date_enrol = as.Date(c("2026-10-01", "2026-10-02", "2026-10-01")),
+    enrolled_n = c(2L, 1L, 4L)
+  )
+
+  list(
+    release = data.frame(
+      release_id = "SYNTHETIC TRAINING DATA",
+      cut_off = as.Date("2026-10-02")
+    ),
+    sites = c("A", "B"),
+    tables = list(enrolment_by_site_day = daily)
+  )
+}

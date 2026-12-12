@@ -1,0 +1,45 @@
+# Run from the ProposedShiny root in a fresh R session.
+Sys.setenv(CHAIN_STUDY = "{{id}}", {{prefix}}_DEMO = "true")
+source("app.R", local = TRUE)
+stopifnot(!is.null(app), app$release_id == "SYNTHETIC TRAINING DATA")
+
+# Site A has two admissions on the first day. Site B has none on day two.
+rule <- app$dashboard$rules[["daily_enrolment"]]
+for (site in c("A", "B")) {
+  day <- as.Date(if (site == "A") "2026-10-01" else "2026-10-02")
+  result <- app$backend$evaluate_rule(
+    rule,
+    app$fixtures$rule_data,
+    list(site = site, dates = c(day, day))
+  )
+  stopifnot(identical(result$kind, "table"))
+  if (site == "A") {
+    stopifnot(nrow(result$value) == 1L, result$value$enrolled_n == 2L)
+  } else {
+    stopifnot(nrow(result$value) == 0L)
+  }
+}
+
+# Confirm the Shiny download follows the site and date selected on screen.
+shiny::testServer(
+  study_server,
+  args = list(
+    dashboard = app$dashboard,
+    backend = app$backend,
+    fixtures = app$fixtures
+  ),
+  {
+    session$setInputs(
+      site = "A",
+      start_date = "2026-10-01",
+      end_date = "2026-10-01"
+    )
+    display <- results()$daily_enrolment$value
+    download <- utils::read.csv(output$csv_daily_enrolment_card)
+    stopifnot(
+      nrow(display) == 1L,
+      identical(download$Site, "A"),
+      identical(download$Admissions, display$enrolled_n)
+    )
+  }
+)

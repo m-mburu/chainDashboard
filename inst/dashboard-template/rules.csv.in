@@ -1,0 +1,2 @@
+section,view_id,view_title,card_id,card_title,type,dataset,date_field,where,fields,note
+Home,enrolment,Enrolment,daily_enrolment,Daily enrolment,table,enrolment_by_site_day,date_enrol,,site_code=Site|date_enrol=Enrolment date|enrolled_n=Admissions,One row per site and enrolment day.

@@ -13,6 +13,21 @@ flat_dashboard_spec.Rmd:
     overwrite: 'yes'
     clean: ask
     codecov: false
+flat_dashboard_study.Rmd:
+  path: dev/flat_dashboard_study.Rmd
+  state: active
+  R: R/dashboard_study.R
+  tests: tests/testthat/test-dashboard_study.R
+  vignettes: []
+  inflate:
+    flat_file: dev/flat_dashboard_study.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
 flat_data_quality.Rmd:
   path: dev/quality/flat_data_quality.Rmd
   state: active

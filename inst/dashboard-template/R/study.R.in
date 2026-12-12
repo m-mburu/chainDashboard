@@ -1,0 +1,45 @@
+#' Connect the selected release to ProposedShiny
+#'
+#' @param study_dir Absolute path of the selected study folder.
+#' @param rules Catalogue from the shared CSV or database reader.
+#' @return Compiled dashboard, backend, filter choices and release label.
+build_study_dashboard <- function(study_dir, rules) {
+  for (module in c("dashboard-manifest.R", "release-backend.R")) {
+    source(file.path(study_dir, "R", module), local = TRUE)
+  }
+  title <- readLines(file.path(study_dir, "title.txt"), encoding = "UTF-8")
+  release <- dashboard_release(study_dir, title)
+  chainDashboard::chain_validate_dashboard(study_dir, release$tables, rules)
+
+  # Bound the date selector by the earliest available day and the cut-off.
+  # A site with zero rows must still have a usable date selection.
+  end <- as.Date(release$release$cut_off[[1L]])
+  start <- end
+  for (i in seq_len(nrow(rules))) {
+    rows <- release$tables[[rules$dataset[i]]]
+    start <- min(start, rows[[rules$date_field[i]]], na.rm = TRUE)
+  }
+
+  label <- paste(title, release$release$release_id[[1L]], sep = " | ")
+  backend <- package_backend()
+  metadata <- dashboard_manifest(rules, label)
+  choices <- list(
+    sites = release$sites,
+    dates = c(start, end),
+    site_filter = TRUE,
+    all_sites_label = "All authorised sites",
+    release_context = paste(label, "through", end)
+  )
+
+  # The screen and downloads use the same catalogue and authorised tables.
+  list(
+    dashboard = backend$compile_dashboard(metadata),
+    backend = backend,
+    fixtures = list(
+      choices = choices,
+      rule_data = function(rule) release$tables[[rule$dataset]]
+    ),
+    release_id = release$release$release_id[[1L]],
+    data_label = label
+  )
+}

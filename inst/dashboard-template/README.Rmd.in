@@ -1,0 +1,63 @@
+---
+output:
+  github_document:
+    html_preview: false
+---
+
+# {{id}} dashboard
+
+How many admissions did each site record? The example contains three
+site-days. Site A recorded two admissions on 1 October and one on 2 October.
+Site B recorded four on 1 October. Add the admissions to get seven.
+Counting rows gives three. A missing site-day gives no row.
+
+## Try it from the ProposedShiny root
+
+Install the updated chainDashboard and the shared app dependencies first.
+Run the test in its own session.
+
+```sh
+Rscript --vanilla {{id}}/tests/test-dashboard.R
+```
+
+In R, start a local preview with synthetic data.
+
+```r
+chainDashboard::chain_validate_dashboard("{{id}}")
+Sys.setenv({{prefix}}_DEMO = "true")
+chainDashboard::run_chain_dashboard("{{id}}", app_dir = ".")
+```
+
+Choose site A and 1 October 2026. Check that the screen and CSV both
+show two admissions. Select B and 2 October. Explain why an empty result
+does not prove zero admissions. Stop the app and run
+`Sys.unsetenv("{{prefix}}_DEMO")` before using a real release.
+
+## Add a table
+
+1. Confirm the question, row unit and inclusion rules with the study team.
+   Find the table ID and column types in the published `tables.csv`.
+   Ask the processing team for missing measures or dictionary labels.
+2. Copy a row in `rules.csv`. Give the card a unique ID. Reuse a view ID
+   to group cards or set a new view ID and title. Choose a dataset with
+   `site_code` and a Date column. Use `column=Label|column=Label` for
+   displayed fields. Keep `type` as `table` and `where` empty.
+3. Update the example in `tests/example.R` and add an independent expected
+   result in `tests/test-dashboard.R`. Restart the app after a rule change.
+4. Edit `title.txt` for the display name. Follow `R/study.R` to see how
+   `R/dashboard-manifest.R` defines the cards and `R/release-backend.R`
+   opens the release. Keep custom displays in this folder. See the app's
+   `ADD_STUDY.md` for further examples.
+
+## Connect a published release
+
+The release must identify the study as `{{id}}`. The default location is
+`{{id}}/data/current`. Set `{{prefix}}_RELEASE_DIR` to override it.
+Use chainDataPrep for release reading. The dashboard never prepares records.
+Set `{{prefix}}_SITES` to the approved comma-separated site codes before
+launch. The default `all` requests every site. Enforce access on the host.
+Only public assets belong in `www/`. Keep credentials and records out of Git.
+
+In a fresh session run `chainDashboard::run_chain_dashboard("{{id}}", ".")`.
+For deployment set `CHAIN_STUDY={{id}}`. Confirm the release ID, dates,
+site scope and downloaded counts against an independent tally before sharing.

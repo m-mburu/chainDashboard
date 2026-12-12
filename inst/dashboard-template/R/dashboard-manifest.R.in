@@ -1,0 +1,17 @@
+#' Turn a catalogue of dated tables into the shared navigation and cards
+#'
+#' @param rules Validated cards in display order.
+#' @param title Display title for this study.
+#' @return Metadata for the package dashboard compiler.
+dashboard_manifest <- function(rules, title) {
+  build_study_manifest(
+    cards = rules,
+    project_id = "{{id}}",
+    title = title,
+    plot_types = character(),
+    short_plots = character(),
+    table_types = "table",
+    stat_types = character(),
+    searchable_reports = rules$card_id
+  )
+}

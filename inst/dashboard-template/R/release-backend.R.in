@@ -1,0 +1,25 @@
+#' Open the selected release or an explicitly requested teaching example
+#'
+#' @param study_dir Absolute dashboard study directory.
+#' @param title Study title for release identity checks.
+#' @return Release metadata, authorised sites and prepared tables.
+dashboard_release <- function(study_dir, title) {
+  if (identical(Sys.getenv("{{prefix}}_DEMO"), "true")) {
+    source(file.path(study_dir, "tests", "example.R"), local = TRUE)
+    return(example_release())
+  }
+
+  # Use the published dashboard copy. A failed live read must stay visible.
+  path <- Sys.getenv(
+    "{{prefix}}_RELEASE_DIR",
+    unset = file.path(study_dir, "data", "current")
+  )
+  scope <- Sys.getenv("{{prefix}}_SITES", unset = "all")
+  sites <- trimws(strsplit(scope, ",", fixed = TRUE)[[1L]])
+  if (!length(sites) || any(!nzchar(sites)) ||
+      ("all" %in% sites && length(sites) > 1L)) {
+    stop("Check {{prefix}}_SITES.")
+  }
+
+  load_and_key_release(path, "{{id}}", title, sites = sites)
+}
