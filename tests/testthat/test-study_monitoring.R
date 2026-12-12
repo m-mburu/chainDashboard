@@ -582,3 +582,37 @@ testthat::test_that("fill_enrolment_grid zero-fills missing site-days and carrie
   testthat::expect_identical(grid[site_code == "KLF", study_to_date_n], c(0L, 3L, 3L))
   testthat::expect_identical(grid[site_code == "MBG", study_to_date_n], c(0L, 0L, 0L))
 })
+
+testthat::test_that("summarise_selected_profile handles mixed-case labels and empty inputs", {
+  adm <- data.table::data.table(
+    admission_id = c("A1", "A2"),
+    site_code = c("Kilifi", "Kilifi"),
+    sex_state = c("Female", "male"),
+    birth_weight_g = c(2800, NA_real_),
+    birth_weight_state = c("valid", "unknown"),
+    gest_age_weeks = c(38, 36),
+    gest_age_state = c("valid", "valid"),
+    place_state = c("Inborn", "outborn")
+  )
+  prof <- summarise_selected_profile(adm)
+  testthat::expect_identical(prof$admission_n, 2L)
+  testthat::expect_identical(prof$female_n, 1L)
+  testthat::expect_identical(prof$male_n, 1L)
+  testthat::expect_identical(prof$inborn_n, 1L)
+  testthat::expect_identical(prof$outborn_n, 1L)
+  testthat::expect_equal(prof$median_birth_weight_kg, 2.8)
+  testthat::expect_identical(nrow(summarise_selected_profile(adm[0L])), 0L)
+})
+
+testthat::test_that("summarise_selected_birth_weight_bands supports half_kg and who styles", {
+  adm <- data.table::data.table(
+    admission_id = c("A1", "A2"),
+    site_code = c("Kilifi", "Kilifi"),
+    birth_weight_g = c(2800, 1200),
+    birth_weight_state = c("valid", "valid")
+  )
+  b1 <- summarise_selected_birth_weight_bands(adm, band_style = "half_kg")
+  b2 <- summarise_selected_birth_weight_bands(adm, band_style = "who")
+  testthat::expect_true("2.5 to 3.0 kg" %in% b1$weight_band)
+  testthat::expect_true("1000-1499 g" %in% as.character(b2$weight_band))
+})

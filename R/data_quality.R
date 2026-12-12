@@ -418,6 +418,97 @@ summarise_codebook_categorical <- function(eval_rows,
   list(overall = overall, by_group = by_group, summary = summary_dt)
 }
 
+#' Count valid, missing, unknown, and other states for a numeric measure
+#'
+#' @param rows Admission-level `data.frame` or `data.table`.
+#' @param value_col Name of the numeric value column.
+#' @param state_col Optional name of the validity-state column.
+#' @return A list with `valid` (numeric vector), `valid_n`, `missing_n`,
+#'   `unknown_n`, and `other_n`.
+#' @export
+#'
+measure_states <- function(rows, value_col, state_col = NULL) {
+  values <- suppressWarnings(as.numeric(rows[[value_col]]))
+  if (is.null(state_col) || !state_col %in% names(rows)) {
+    return(list(
+      valid = values[!is.na(values)],
+      valid_n = as.integer(sum(!is.na(values))),
+      missing_n = as.integer(sum(is.na(values))),
+      unknown_n = 0L,
+      other_n = 0L
+    ))
+  }
+  states <- rows[[state_col]]
+  list(
+    valid = values[!is.na(values) & states == "valid"],
+    valid_n = as.integer(sum(states == "valid", na.rm = TRUE)),
+    missing_n = as.integer(sum(states == "missing", na.rm = TRUE)),
+    unknown_n = as.integer(sum(states == "unknown", na.rm = TRUE)),
+    other_n = as.integer(
+      sum(states %in% c("unresolved", "out_of_range"), na.rm = TRUE)
+    )
+  )
+}
+
+#' Summarise one yes/no clinical sign column with explicit missing counts
+#'
+#' @param rows Admission-level `data.frame` or `data.table`.
+#' @param sign_col Column name of the clinical sign.
+#' @return A one-row `data.table` with `sign`, `recorded_n`, `yes_n`, `no_n`,
+#'   `missing_n`, and `yes_percent`.
+#' @export
+#'
+summarise_clinical_sign <- function(rows, sign_col) {
+  vals <- tolower(trimws(as.character(rows[[sign_col]])))
+  yes_n <- as.integer(sum(vals %in% c("yes", "1"), na.rm = TRUE))
+  no_n <- as.integer(sum(vals %in% c("no", "0"), na.rm = TRUE))
+  recorded <- as.integer(yes_n + no_n)
+  missing_n <- as.integer(nrow(rows) - recorded)
+
+  data.table::data.table(
+    sign = sign_col,
+    recorded_n = recorded,
+    yes_n = yes_n,
+    no_n = no_n,
+    missing_n = missing_n,
+    yes_percent = if (recorded > 0L) {
+      round(100 * yes_n / recorded, 1)
+    } else {
+      NA_real_
+    }
+  )
+}
+
+#' Summarise one categorical column with explicit missing label and denominator
+#'
+#' @param rows Admission-level `data.frame` or `data.table`.
+#' @param col Column name to tabulate.
+#' @param missing_label Label used for `NA` or blank values.
+#' @return A `data.table` with `category`, `admission_n`, and `denominator_n`
+#'   ordered by descending `admission_n`.
+#' @export
+#'
+summarise_categorical_column <- function(rows, col, missing_label = "missing") {
+  admission_n <- denominator_n <- NULL
+  values <- as.character(rows[[col]])
+  values[is.na(values) | !nzchar(values)] <- missing_label
+
+  if (!length(values)) {
+    return(data.table::data.table(
+      category = character(),
+      admission_n = integer(),
+      denominator_n = integer()
+    ))
+  }
+
+  summary_dt <- data.table::as.data.table(table(values))
+  data.table::setnames(summary_dt, c("category", "admission_n"))
+  summary_dt[, admission_n := as.integer(admission_n)]
+  summary_dt[, denominator_n := as.integer(nrow(rows))]
+  data.table::setorder(summary_dt, -admission_n)
+  summary_dt
+}
+
 #' Attach saved query links and provider statuses
 #'
 #' Use this to build the read-only query table a data manager reviews. One

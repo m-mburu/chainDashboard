@@ -513,6 +513,166 @@ summarise_baseline_table1 <- function(data_dt,
   data.table::rbindlist(rows, use.names = TRUE, fill = TRUE)
 }
 
+#' Summarise selected neonatal admissions and measurement states by site
+#'
+#' Computes one row per site with admission counts, mutually exclusive sex,
+#' birth-weight, gestational-age, and delivery-place states, and period medians
+#' recalculated directly from the selected admission rows.
+#'
+#' @param rows Admission-level `data.frame` or `data.table` already scoped by
+#'   site and date.
+#' @return A `data.table` with one row per `site_code`.
+#' @export
+#'
+summarise_selected_profile <- function(rows) {
+  site_code <- admission_id <- sex_state <- birth_weight_state <- NULL
+  birth_weight_g <- gest_age_state <- gest_age_weeks <- place_state <- NULL
+  .N <- NULL
+
+  dt <- data.table::as.data.table(rows)
+  if (!nrow(dt)) {
+    return(data.table::data.table(
+      site_code = character(),
+      admission_n = integer(),
+      female_n = integer(),
+      male_n = integer(),
+      sex_missing_n = integer(),
+      birth_weight_valid_n = integer(),
+      birth_weight_unknown_n = integer(),
+      birth_weight_missing_n = integer(),
+      birth_weight_unresolved_n = integer(),
+      birth_weight_out_of_range_n = integer(),
+      median_birth_weight_kg = numeric(),
+      gest_age_valid_n = integer(),
+      gest_age_missing_n = integer(),
+      median_gest_age_weeks = numeric(),
+      inborn_n = integer(),
+      outborn_n = integer(),
+      birth_place_missing_n = integer()
+    ))
+  }
+
+  has_adm_id <- "admission_id" %in% names(dt)
+
+  profile <- dt[, {
+    sex_norm <- tolower(trimws(as.character(sex_state)))
+    place_norm <- tolower(trimws(as.character(place_state)))
+    .(
+      admission_n = if (has_adm_id) {
+        as.integer(data.table::uniqueN(admission_id))
+      } else {
+        as.integer(.N)
+      },
+      female_n = as.integer(sum(sex_norm == "female", na.rm = TRUE)),
+      male_n = as.integer(sum(sex_norm == "male", na.rm = TRUE)),
+      sex_missing_n = as.integer(sum(!(sex_norm %in% c("female", "male")), na.rm = TRUE)),
+      birth_weight_valid_n = as.integer(sum(birth_weight_state == "valid", na.rm = TRUE)),
+      birth_weight_unknown_n = as.integer(sum(birth_weight_state == "unknown", na.rm = TRUE)),
+      birth_weight_missing_n = as.integer(sum(birth_weight_state == "missing", na.rm = TRUE)),
+      birth_weight_unresolved_n = as.integer(sum(birth_weight_state == "unresolved", na.rm = TRUE)),
+      birth_weight_out_of_range_n = as.integer(sum(birth_weight_state == "out_of_range", na.rm = TRUE)),
+      median_birth_weight_kg = if (any(!is.na(birth_weight_g))) {
+        stats::median(birth_weight_g / 1000, na.rm = TRUE)
+      } else {
+        NA_real_
+      },
+      gest_age_valid_n = as.integer(sum(gest_age_state == "valid", na.rm = TRUE)),
+      gest_age_missing_n = as.integer(sum(gest_age_state != "valid" | is.na(gest_age_state))),
+      median_gest_age_weeks = if (any(!is.na(gest_age_weeks))) {
+        stats::median(gest_age_weeks, na.rm = TRUE)
+      } else {
+        NA_real_
+      },
+      inborn_n = as.integer(sum(place_norm == "inborn", na.rm = TRUE)),
+      outborn_n = as.integer(sum(place_norm == "outborn", na.rm = TRUE)),
+      birth_place_missing_n = as.integer(sum(!(place_norm %in% c("inborn", "outborn")), na.rm = TRUE))
+    )
+  }, by = site_code]
+
+  data.table::setorder(profile, site_code)
+  profile
+}
+
+#' Band selected admissions by valid birth weight per site
+#'
+#' Groups admissions with a valid birth weight into either 0.5 kg bands
+#' (`"half_kg"`, used by NeoKPN) or WHO 5-category bands (`"who"`, used by
+#' NeoBAC 2). Admissions without a valid birth weight are excluded.
+#'
+#' @param rows Admission-level `data.frame` or `data.table` already scoped by
+#'   site and date.
+#' @param band_style Either `"half_kg"` or `"who"`.
+#' @return A `data.table` with `site_code`, `weight_band`, and `admission_n`.
+#' @export
+#'
+summarise_selected_birth_weight_bands <- function(rows,
+                                                  band_style = c("half_kg", "who")) {
+  birth_weight_g <- birth_weight_state <- weight_band <- site_code <- NULL
+  admission_id <- .N <- NULL
+
+  band_style <- match.arg(band_style)
+  dt <- data.table::copy(data.table::as.data.table(rows))
+  valid <- if ("birth_weight_state" %in% names(dt)) {
+    dt[!is.na(birth_weight_g) & birth_weight_state == "valid"]
+  } else {
+    dt[!is.na(birth_weight_g)]
+  }
+
+  if (!nrow(valid)) {
+    return(data.table::data.table(
+      site_code = character(),
+      weight_band = character(),
+      admission_n = integer()
+    ))
+  }
+
+  has_adm_id <- "admission_id" %in% names(valid)
+
+  if (identical(band_style, "who")) {
+    labels <- c("<1000 g", "1000-1499 g", "1500-2499 g", "2500-3999 g", ">=4000 g")
+    valid[, weight_band := cut(
+      birth_weight_g,
+      breaks = c(-Inf, 1000, 1500, 2500, 4000, Inf),
+      labels = labels,
+      right = FALSE
+    )]
+    out <- valid[, .(
+      admission_n = if (has_adm_id) {
+        as.integer(data.table::uniqueN(admission_id))
+      } else {
+        as.integer(.N)
+      }
+    ), by = .(site_code, weight_band)]
+    out[, weight_band := factor(as.character(weight_band), levels = labels)]
+    data.table::setorder(out, site_code, weight_band)
+    return(out)
+  }
+
+  breaks <- c(0, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, Inf)
+  labels <- c(
+    "Under 1.0 kg", "1.0 to 1.5 kg", "1.5 to 2.0 kg", "2.0 to 2.5 kg",
+    "2.5 to 3.0 kg", "3.0 to 3.5 kg", "3.5 to 4.0 kg", "4.0 to 4.5 kg",
+    "4.5 kg or more"
+  )
+  valid[, weight_band := cut(
+    birth_weight_g / 1000,
+    breaks = breaks,
+    labels = labels,
+    right = FALSE,
+    include.lowest = TRUE
+  )]
+  out <- valid[, .(
+    admission_n = if (has_adm_id) {
+      as.integer(data.table::uniqueN(admission_id))
+    } else {
+      as.integer(.N)
+    }
+  ), by = .(site_code, weight_band)]
+  out[, weight_band := as.character(weight_band)]
+  data.table::setorder(out, site_code, weight_band)
+  out
+}
+
 # Fusen needs the @export text to keep this internal help page.
 #' Count progress through study milestones
 #'

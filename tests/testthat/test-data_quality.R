@@ -363,3 +363,25 @@ testthat::test_that("summarise_ast_wide filters to drug class and handles empty 
   empty_wide <- summarise_ast_wide(ast_sm[0L])
   testthat::expect_identical(nrow(empty_wide), 0L)
 })
+
+testthat::test_that("measure_states, summarise_clinical_sign and summarise_categorical_column handle denominators", {
+  df <- data.table::data.table(
+    bw = c(2500, NA_real_, 3100),
+    bw_state = c("valid", "unknown", "valid"),
+    fever = c("Yes", "0", NA_character_),
+    sex = c("Female", "", "Female")
+  )
+  ms <- measure_states(df, "bw", "bw_state")
+  testthat::expect_identical(ms$valid_n, 2L)
+  testthat::expect_identical(ms$unknown_n, 1L)
+
+  sg <- summarise_clinical_sign(df, "fever")
+  testthat::expect_identical(sg$recorded_n, 2L)
+  testthat::expect_identical(sg$yes_n, 1L)
+  testthat::expect_identical(sg$missing_n, 1L)
+  testthat::expect_equal(sg$yes_percent, 50)
+
+  cat_dt <- summarise_categorical_column(df, "sex", missing_label = "missing")
+  testthat::expect_identical(cat_dt$category, c("Female", "missing"))
+  testthat::expect_identical(cat_dt$denominator_n, c(3L, 3L))
+})
