@@ -3,9 +3,104 @@
 
 # chainDashboard
 
-An internal Fusen scaffold for reusable CHAIN study rules and report
-specifications. Open `chainDashboard.Rproj` in RStudio or work from this
-directory in a terminal.
+[![R-CMD-check](https://github.com/m-mburu/chainDashboard/actions/workflows/R-CMD-check.yaml/badge.svg)](https://github.com/m-mburu/chainDashboard/actions/workflows/R-CMD-check.yaml)
+
+`chainDashboard` helps data managers add a study to the shared CHAIN
+Shiny app. It reads the study rules, applies site and date filters and
+supplies results for tables, charts and downloads. Start by [creating a
+study dashboard](#create-a-study-dashboard), then [preview the
+example](#preview-the-example) and [connect a published
+release](#connect-a-published-release).
+
+## Create a study dashboard
+
+Use R 4.1 or later. Install the package from your local checkout with
+`R CMD INSTALL .` after installing its dependencies, or see
+[Installation](#installation) for a shared server. You also need a local
+copy of [chainShiny](https://github.com/m-mburu/chainShiny) and its app
+dependencies. Here the checkout is called `ProposedShiny`.
+
+In a fresh R session, point `app_dir` to the directory containing
+`app.R` and `shared/`. Use the same lower-case study ID you chose in
+[chainDataPrep](https://github.com/m-mburu/chainDataPrep#create-a-study-project).
+
+``` r
+library(chainDashboard)
+
+app_dir <- path.expand("~/CHAIN/ProposedShiny")
+study <- chain_initialize_dashboard(
+  app_dir = app_dir,
+  study_id = "newstudy",
+  title = "New Study"
+)
+
+cards <- chain_validate_dashboard(study)
+cards$card_id
+# "daily_enrolment"
+```
+
+The initialiser creates `ProposedShiny/newstudy/` once. It leaves the
+shared app and existing studies unchanged. On subsequent visits, use
+`study <- file.path(app_dir, "newstudy")` and run the validator again.
+
+| File | What it controls |
+|----|----|
+| `README.Rmd` and `title.txt` | Team exercise and display name |
+| `rules.csv` | Which table, date field and columns each card uses |
+| `R/study.R` | How the shared app loads the study |
+| `R/dashboard-manifest.R` | How the rules become views and cards |
+| `R/release-backend.R` | Which release and sites the app can read |
+| `tests/example.R` and `tests/test-dashboard.R` | Synthetic counts and checks of the filters and CSV download |
+
+## Preview the example
+
+The preview runs independently of the processing project. From a
+terminal in the ProposedShiny root, run the generated test.
+
+``` sh
+Rscript --vanilla newstudy/tests/test-dashboard.R
+```
+
+Return to R and start the app. Stop it when you finish the exercise.
+
+``` r
+Sys.setenv(NEWSTUDY_DEMO = "true")
+run_chain_dashboard("newstudy", app_dir = app_dir)
+Sys.unsetenv("NEWSTUDY_DEMO")
+```
+
+| Site | Enrolment date | Admissions |
+|------|----------------|-----------:|
+| A    | 1 October 2026 |          2 |
+| A    | 2 October 2026 |          1 |
+| B    | 1 October 2026 |          4 |
+
+The three rows represent **seven admissions**. Select site A and 1
+October. The screen and downloaded CSV should both show two admissions.
+Select site B and 2 October. An empty table means there is no row for
+that selection. It cannot establish whether the site recorded zero
+admissions.
+
+## Connect a published release
+
+1.  Start a fresh session with `NEWSTUDY_DEMO` unset. Install
+    `chainDataPrep` to read the published release. Check that
+    `release.csv` identifies `newstudy` and compare `rules.csv` with the
+    published `tables.csv`.
+2.  The starter expects dated tables with `site_code`. Keep `where`
+    empty. To check the actual columns, pass the authorised release
+    tables to
+    `chain_validate_dashboard(study, tables = release$tables)`. Without
+    tables, the validator checks the modules and catalogue only.
+3.  Use `newstudy/data/current` under the app root or set
+    `NEWSTUDY_RELEASE_DIR` to the published directory. Set
+    `NEWSTUDY_SITES` to the approved comma-separated site codes. The
+    default requests all sites. Restrict access on the host.
+4.  Run
+    `chainDashboard::run_chain_dashboard("newstudy", app_dir = app_dir)`
+    or set `CHAIN_STUDY=newstudy` on the server. Check the release ID
+    and compare a filtered download with an independent count before
+    sharing.
 
 ## Why this package exists
 
@@ -47,6 +142,8 @@ find.package("chainDashboard", lib.loc = site_library)
 
 If the shared library is outside R’s default site paths, configure
 `R_LIBS_SITE` before starting R.
+
+## Development and checks
 
 Each topic has a flat source under `dev/`. Fusen generates grouped R and
 test files in the standard package directories. The

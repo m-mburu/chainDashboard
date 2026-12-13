@@ -35,10 +35,38 @@ does not prove zero admissions. Stop the app and run
 
 ## Add a table
 
+### Add a second card
+
+Run this once from the application root. Reuse the enrolment view and show
+just the site and admission count. The date filter still applies.
+
+```r
+source("{{id}}/tests/example.R")
+cards <- chainDashboard::chain_add_dashboard_card(
+  study_dir = "{{id}}",
+  section = "Home",
+  view_id = "enrolment",
+  card_id = "site_counts",
+  title = "Admissions by site and day",
+  dataset = "enrolment_by_site_day",
+  date_field = "date_enrol",
+  fields = c(site_code = "Site", enrolled_n = "Admissions"),
+  tables = example_release()$tables
+)
+```
+
+Restart the app. Select a single day and compare both cards. Omitting the
+date column changes the display only. It does not add up multiple days.
+Use a new `view_id` and `view_title` to put a card on a separate page.
+The helper checks columns when you supply `tables` and refuses duplicate
+IDs. For a live study supply the authorised release tables.
+
+### Review the rule
+
 1. Confirm the question, row unit and inclusion rules with the study team.
    Find the table ID and column types in the published `tables.csv`.
    Ask the processing team for missing measures or dictionary labels.
-2. Copy a row in `rules.csv`. Give the card a unique ID. Reuse a view ID
+2. Inspect the new row in `rules.csv`. Use a unique card ID. Reuse a view ID
    to group cards or set a new view ID and title. Choose a dataset with
    `site_code` and a Date column. Use `column=Label|column=Label` for
    displayed fields. Keep `type` as `table` and `where` empty.

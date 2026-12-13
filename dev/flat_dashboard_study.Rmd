@@ -210,3 +210,166 @@ testthat::test_that("a starter checks each display field and protects edits", {
   testthat::expect_equal(readLines(file.path(study, "rules.csv")), "edited")
 })
 ```
+
+## Add a dated table
+
+A second card can reuse the site and date filters and show fewer columns.
+Check its dataset and labels before replacing the local catalogue. A new
+view needs a title. A card in an existing view inherits its title.
+
+```{r function-chain_add_dashboard_card}
+#' Add a dated table card to a starter dashboard
+#'
+#' Append a rule to a local rules.csv, preserving existing cards and order.
+#' The shared app reads the updated catalogue at its next start.
+#'
+#' @param study_dir Directory created by [chain_initialize_dashboard()].
+#' @param section Navigation heading. Reuse the heading for an existing view.
+#' @param view_id Existing or new page identifier.
+#' @param card_id Unique card identifier.
+#' @param title Display title of this card.
+#' @param type Only "table" is supported by the starter adapter.
+#' @param dataset Prepared table ID.
+#' @param date_field Date column used by the period selector.
+#' @param fields Named character vector of display labels, named by columns.
+#' @param view_title Page title. Defaults to the current title or the view ID
+#'   with underscores replaced by spaces for a new view.
+#' @param note Optional explanation of row units or interpretation.
+#' @param tables Optional named list of authorised tables, as supplied to
+#'   [chain_validate_dashboard()]. If omitted, checks the catalogue only.
+#' @return The updated catalogue invisibly. Invalid or duplicate cards stop
+#'   before replacement. This function does not edit database catalogues.
+#' @examples
+#' \dontrun{
+#' chain_add_dashboard_card(
+#'   study_dir = "newstudy", section = "Home", view_id = "enrolment",
+#'   card_id = "daily_counts", title = "Daily counts",
+#'   dataset = "enrolment_by_site_day", date_field = "date_enrol",
+#'   fields = c(site_code = "Site", enrolled_n = "Admissions")
+#' )
+#' }
+#' @export
+#' @filename dashboard_study
+chain_add_dashboard_card <- function(study_dir, section, view_id, card_id,
+                                     title, dataset, date_field, fields,
+                                     type = "table", view_title = NULL,
+                                     note = "", tables = NULL) {
+  labels <- list(section, title, note, type, view_id, card_id, dataset,
+                 date_field)
+  if (!is.null(view_title)) {
+    labels$view_title <- view_title
+  }
+  for (value in labels) {
+    if (!is.character(value) || length(value) != 1L || is.na(value) ||
+        grepl("[[:cntrl:]]", value)) {
+      stop("Supply a single line for each card setting.")
+    }
+  }
+  if (!nzchar(trimws(section)) || !nzchar(trimws(title)) ||
+      (!is.null(view_title) && !nzchar(trimws(view_title)))) {
+    stop("Supply a navigation section and non-empty titles.")
+  }
+  if (!is.character(fields) || !length(fields) || is.null(names(fields)) ||
+      anyNA(fields) || any(!nzchar(trimws(fields))) ||
+      anyDuplicated(names(fields)) || any(grepl("[|=[:cntrl:]]", fields))) {
+    stop("Supply named fields with unique columns and plain labels.")
+  }
+  ids <- c(view_id, card_id, dataset, date_field, names(fields))
+  if (anyNA(ids) || any(!grepl("^[A-Za-z0-9_][A-Za-z0-9_.-]*$", ids))) {
+    stop("Choose simple IDs and column names without spaces or delimiters.")
+  }
+
+  if (!is.character(study_dir) || length(study_dir) != 1L ||
+      is.na(study_dir) || !dir.exists(study_dir)) {
+    stop("Supply one existing study_dir.")
+  }
+  # Serialise catalogue edits so two additions cannot lose each other.
+  path <- file.path(study_dir, "rules.csv")
+  lock <- paste0(path, ".lock")
+  if (!dir.create(lock, showWarnings = FALSE)) {
+    stop("Cannot lock rules.csv. Check for another edit.")
+  }
+  on.exit(unlink(lock, recursive = TRUE), add = TRUE)
+  original <- study_rules_csv_text(path)
+  cards <- parse_study_rules_csv(original)
+  if (card_id %in% cards$card_id) {
+    stop("This card_id already exists.")
+  }
+
+  existing <- which(cards$view_id == view_id)
+  if (length(existing)) {
+    if (is.null(view_title)) {
+      view_title <- cards$view_title[existing[1L]]
+    }
+    if (any(cards$section[existing] != section) ||
+        any(cards$view_title[existing] != view_title)) {
+      stop("Keep the section and title of the existing view.")
+    }
+  } else if (is.null(view_title)) {
+    view_title <- gsub("_", " ", view_id, fixed = TRUE)
+  }
+
+  card <- data.frame(
+    section = section, view_id = view_id, view_title = view_title,
+    card_id = card_id, card_title = title, type = type, dataset = dataset,
+    date_field = date_field, where = "",
+    fields = paste(names(fields), fields, sep = "=", collapse = "|"),
+    note = note, stringsAsFactors = FALSE
+  )
+
+  # Re-read the candidate through the same CSV parser used by Shiny before
+  # replacing the working file. Keep commas and quotes in display titles.
+  candidate <- file.path(lock, "rules.csv")
+  utils::write.csv(rbind(cards, card), candidate, row.names = FALSE,
+                   fileEncoding = "UTF-8")
+  updated <- read_study_rules_csv(candidate)
+  chain_validate_dashboard(study_dir, tables = tables, rules = updated)
+  if (!identical(study_rules_csv_text(path), original)) {
+    stop("The catalogue changed during editing. Reload it and retry.")
+  }
+  if (!file.rename(candidate, path)) {
+    stop("Could not replace rules.csv.")
+  }
+  invisible(updated)
+}
+```
+
+```{r tests-chain_add_dashboard_card}
+testthat::test_that("new cards keep existing data and reject invalid edits", {
+  root <- withr::local_tempdir()
+  dir.create(file.path(root, "shared"))
+  file.create(file.path(root, "app.R"))
+  modules <- c(
+    "manifest-builder", "package-backend", "release-engine",
+    "rules-source", "ui", "server"
+  )
+  file.create(file.path(root, "shared", paste0(modules, ".R")))
+  study <- chain_initialize_dashboard(root, "trial")
+  env <- new.env()
+  sys.source(file.path(study, "tests", "example.R"), env)
+  tables <- env$example_release()$tables
+  add <- function(id, fields = c(enrolled_n = "Admissions"),
+                  section = "Home", type = "table", view = "enrolment") {
+    chain_add_dashboard_card(
+      study, section, view, id, 'Counts, "daily"',
+      "enrolment_by_site_day", "date_enrol", fields, type = type,
+      tables = tables
+    )
+  }
+  cards <- add("counts")
+  testthat::expect_equal(cards$card_id, c("daily_enrolment", "counts"))
+  testthat::expect_equal(cards$view_title[2], "Enrolment")
+  testthat::expect_equal(cards$card_title[2], 'Counts, "daily"')
+  testthat::expect_equal(cards$fields[2], "enrolled_n=Admissions")
+  path <- file.path(study, "rules.csv")
+  saved <- readLines(path)
+  testthat::expect_error(add("counts"), "already exists")
+  testthat::expect_error(add("bad", c(unknown = "Miss")), "unknown")
+  testthat::expect_error(add("bad", c(age = "Age|sex")), "named fields")
+  testthat::expect_error(add("bad", type = "plot"), "table rule")
+  testthat::expect_error(add("bad", section = "Other"), "existing view")
+  testthat::expect_identical(saved, readLines(path))
+  testthat::expect_equal(add("other", view = "other_view")$view_id[3],
+                         "other_view")
+})
+```

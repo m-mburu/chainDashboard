@@ -35,3 +35,41 @@ testthat::test_that("a starter checks each display field and protects edits", {
   testthat::expect_error(chain_initialize_dashboard(root, "trial-2"), "new")
   testthat::expect_equal(readLines(file.path(study, "rules.csv")), "edited")
 })
+
+testthat::test_that("new cards keep existing data and reject invalid edits", {
+  root <- withr::local_tempdir()
+  dir.create(file.path(root, "shared"))
+  file.create(file.path(root, "app.R"))
+  modules <- c(
+    "manifest-builder", "package-backend", "release-engine",
+    "rules-source", "ui", "server"
+  )
+  file.create(file.path(root, "shared", paste0(modules, ".R")))
+  study <- chain_initialize_dashboard(root, "trial")
+  env <- new.env()
+  sys.source(file.path(study, "tests", "example.R"), env)
+  tables <- env$example_release()$tables
+  add <- function(id, fields = c(enrolled_n = "Admissions"),
+                  section = "Home", type = "table", view = "enrolment") {
+    chain_add_dashboard_card(
+      study, section, view, id, 'Counts, "daily"',
+      "enrolment_by_site_day", "date_enrol", fields, type = type,
+      tables = tables
+    )
+  }
+  cards <- add("counts")
+  testthat::expect_equal(cards$card_id, c("daily_enrolment", "counts"))
+  testthat::expect_equal(cards$view_title[2], "Enrolment")
+  testthat::expect_equal(cards$card_title[2], 'Counts, "daily"')
+  testthat::expect_equal(cards$fields[2], "enrolled_n=Admissions")
+  path <- file.path(study, "rules.csv")
+  saved <- readLines(path)
+  testthat::expect_error(add("counts"), "already exists")
+  testthat::expect_error(add("bad", c(unknown = "Miss")), "unknown")
+  testthat::expect_error(add("bad", c(age = "Age|sex")), "named fields")
+  testthat::expect_error(add("bad", type = "plot"), "table rule")
+  testthat::expect_error(add("bad", section = "Other"), "existing view")
+  testthat::expect_identical(saved, readLines(path))
+  testthat::expect_equal(add("other", view = "other_view")$view_id[3],
+                         "other_view")
+})
