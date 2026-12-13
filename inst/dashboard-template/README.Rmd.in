@@ -19,14 +19,11 @@ eight across the same three rows. Restore the count before running tests.
 
 ## Where to make a change
 
-Keep all seven scripts in `R/`. The entry point `study.R` loads the study
-settings, filters, calculations and flow through the shared app loader.
-Set labels in `dashboard-settings.R` and register cards in
-`dashboard-manifest.R`. The release reader and date limits live in
-`release-backend.R`. Apply exclusions in `study-filters.R` before doing
-calculations in `study-cards.R`. The shared app selects the output columns
-for the table and CSV. Leave `study-flow.R` inactive until the team has
-defined the flow counts and their denominators.
+Edit the title and selectors in `settings.yml`. Define tables in
+`rules.csv` and link selectors to card fields in `filters.csv`.
+The shared loader applies site and date limits before study filters.
+The screen and CSV use the same rows. Add `R/custom-cards.R` only for
+additional calculations and `R/custom-flow.R` for a study diagram.
 
 ## Try it from the ProposedShiny root
 
@@ -89,10 +86,7 @@ IDs. For a live study supply the authorised release tables.
    displayed fields. Keep `type` as `table` and `where` empty.
 3. Update the example in `tests/example.R` and add an independent expected
    result in `tests/test-dashboard.R`. Restart the app after a rule change.
-4. Edit `title.txt` for the display name. Follow `R/study.R` to see how
-   `R/dashboard-manifest.R` defines the cards and `R/release-backend.R`
-   opens the release. Keep custom displays in this folder. See the app's
-   `ADD_STUDY.md` for further examples.
+4. See the app's `ADD_STUDY.md` for a worked filter example.
 
 ## Connect a published release
 

@@ -36,6 +36,6 @@ Invisibly returns the result of \code{shiny::runApp()}.
 }
 \description{
 Sets \code{CHAIN_STUDY} for the duration of the call, validates that the target
-\code{chainShiny} directory and \verb{<study_name>/R/study.R} exist, and starts
+\code{chainShiny} directory and study settings or a legacy study script exist, and starts
 \code{shiny::runApp()}. Restores any prior \code{CHAIN_STUDY} value on exit.
 }

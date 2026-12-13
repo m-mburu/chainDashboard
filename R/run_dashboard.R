@@ -23,7 +23,7 @@ resolve_launch_browser <- function(launch_browser = NULL) {
 #' Launch a CHAIN study Shiny dashboard
 #'
 #' Sets `CHAIN_STUDY` for the duration of the call, validates that the target
-#' `chainShiny` directory and `<study_name>/R/study.R` exist, and starts
+#' `chainShiny` directory and study settings or a legacy study script exist, and starts
 #' `shiny::runApp()`. Restores any prior `CHAIN_STUDY` value on exit.
 #'
 #' @param study_name Character scalar naming the study folder inside `app_dir`
@@ -71,9 +71,10 @@ run_chain_dashboard <- function(study_name,
     )
   }
   study_module <- file.path(app_root, study_name, "R", "study.R")
-  if (!file.exists(study_module)) {
+  settings <- file.path(app_root, study_name, "settings.yml")
+  if (!file.exists(settings) && !file.exists(study_module)) {
     stop(
-      "Study '", study_name, "' was not found (missing ", study_module, ").",
+      "Study '", study_name, "' was not found. Check settings.yml or R/study.R.",
       call. = FALSE
     )
   }

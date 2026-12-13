@@ -45,11 +45,10 @@ shared app and existing studies unchanged. On subsequent visits, use
 
 | File | What it controls |
 |----|----|
-| `README.Rmd` and `title.txt` | Team exercise and display name |
+| `README.Rmd` and `settings.yml` | Team exercise and display name |
 | `rules.csv` | Which table, date field and columns each card uses |
-| `R/study.R` | How the shared app loads the study |
-| `R/dashboard-manifest.R` | How the rules become views and cards |
-| `R/release-backend.R` | Which release and sites the app can read |
+| `filters.csv` | Which card fields each selector filters |
+| `R/custom-cards.R` and `R/custom-flow.R` | Optional calculations and flow diagrams |
 | `tests/example.R` and `tests/test-dashboard.R` | Synthetic counts and checks of the filters and CSV download |
 
 ## Preview the example

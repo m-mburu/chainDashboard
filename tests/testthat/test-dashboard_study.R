@@ -7,6 +7,7 @@ testthat::test_that("a starter checks each display field and protects edits", {
   modules <- c(
     "manifest-builder", "package-backend", "release-engine",
     "rules-source", "card-evaluator", "table-evaluator", "flow-diagram",
+    "study-loader", "filter-builder", "configured-release",
     "visualisations", "ui", "server"
   )
   file.create(file.path(root, "app.R"))
@@ -16,12 +17,10 @@ testthat::test_that("a starter checks each display field and protects edits", {
   }
 
   study <- chain_initialize_dashboard(root, "trial-2", "Trial 2")
-  expected <- c(
-    "study.R", "dashboard-manifest.R", "dashboard-settings.R",
-    "release-backend.R", "study-filters.R", "study-cards.R", "study-flow.R"
-  )
-  testthat::expect_setequal(list.files(file.path(study, "R")), expected)
-  testthat::expect_equal(readLines(file.path(study, "title.txt")), "Trial 2")
+  testthat::expect_length(list.files(file.path(study, "R")), 0L)
+  config <- yaml::read_yaml(file.path(study, "settings.yml"))
+  testthat::expect_identical(config$title, "Trial 2")
+  testthat::expect_true(file.exists(file.path(study, "filters.csv")))
   testthat::expect_true(dir.exists(file.path(study, "data")))
   testthat::expect_false(dir.exists(file.path(study, "data", "current")))
   env <- new.env()
@@ -37,11 +36,29 @@ testthat::test_that("a starter checks each display field and protects edits", {
   tables$enrolment_by_site_day$site_code <- NULL
   testthat::expect_error(chain_validate_dashboard(study, tables), "site_code")
 
-  flow <- file.path(study, "R", "study-flow.R")
+  flow <- file.path(study, "R", "custom-flow.R")
   writeLines("broken <- )", flow)
-  testthat::expect_error(chain_validate_dashboard(study), "study-flow")
+  testthat::expect_error(chain_validate_dashboard(study), "custom-flow")
   unlink(flow)
-  testthat::expect_error(chain_validate_dashboard(study), "study-flow")
+  testthat::expect_silent(chain_validate_dashboard(study))
+  filters <- file.path(study, "filters.csv")
+  cat("daily_enrolment,unknown,site_code,eq,\n", file = filters, append = TRUE)
+  testthat::expect_error(chain_validate_dashboard(study), "filters.csv")
+
+  config$controls <- list(
+    daily = list(
+      view = "enrolment", label = "Admissions per day",
+      dataset = "enrolment_by_site_day", field = "invalid"
+    )
+  )
+  yaml::write_yaml(config, file.path(study, "settings.yml"))
+  writeLines(c(
+    "card_id,control,field,op,allowed", "daily_enrolment,daily,enrolled_n,eq,"
+  ), filters)
+  testthat::expect_error(
+    chain_validate_dashboard(study, env$example_release()$tables),
+    "source table"
+  )
 
   writeLines("edited", file.path(study, "rules.csv"))
   testthat::expect_error(chain_initialize_dashboard(root, "trial-2"), "new")
@@ -55,6 +72,7 @@ testthat::test_that("new cards keep existing data and reject invalid edits", {
   modules <- c(
     "manifest-builder", "package-backend", "release-engine",
     "rules-source", "card-evaluator", "table-evaluator", "flow-diagram",
+    "study-loader", "filter-builder", "configured-release",
     "visualisations", "ui", "server"
   )
   file.create(file.path(root, "shared", paste0(modules, ".R")))

@@ -19,7 +19,8 @@ Imports:
     rstudioapi,
     shiny,
     stats,
-    utils
+    utils,
+    yaml
 Suggests:
     bit64,
     RSQLite,

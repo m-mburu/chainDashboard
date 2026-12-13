@@ -31,7 +31,7 @@ resolve_launch_browser <- function(launch_browser = NULL) {
 #' Launch a CHAIN study Shiny dashboard
 #'
 #' Sets `CHAIN_STUDY` for the duration of the call, validates that the target
-#' `chainShiny` directory and `<study_name>/R/study.R` exist, and starts
+#' `chainShiny` directory and study settings or a legacy study script exist, and starts
 #' `shiny::runApp()`. Restores any prior `CHAIN_STUDY` value on exit.
 #'
 #' @param study_name Character scalar naming the study folder inside `app_dir`
@@ -79,9 +79,10 @@ run_chain_dashboard <- function(study_name,
     )
   }
   study_module <- file.path(app_root, study_name, "R", "study.R")
-  if (!file.exists(study_module)) {
+  settings <- file.path(app_root, study_name, "settings.yml")
+  if (!file.exists(settings) && !file.exists(study_module)) {
     stop(
-      "Study '", study_name, "' was not found (missing ", study_module, ").",
+      "Study '", study_name, "' was not found. Check settings.yml or R/study.R.",
       call. = FALSE
     )
   }
@@ -147,6 +148,12 @@ testthat::test_that("run_chain_dashboard validates study_name, app_dir, host and
 
   writeLines("build_study_dashboard <- function(...) list()",
              file.path(root, "neokpn", "R", "study.R"))
+  testthat::expect_error(
+    run_chain_dashboard("neokpn", app_dir = root, port = 99999L),
+    "between 1 and 65535"
+  )
+  unlink(file.path(root, "neokpn", "R", "study.R"))
+  writeLines("title: NeoKPN", file.path(root, "neokpn", "settings.yml"))
   testthat::expect_error(
     run_chain_dashboard("neokpn", app_dir = root, port = 99999L),
     "between 1 and 65535"

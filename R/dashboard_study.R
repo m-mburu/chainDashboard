@@ -125,11 +125,9 @@ chain_add_dashboard_card <- function(study_dir, section, view_id, card_id,
 #'   letter and use ASCII letters, digits, underscores or hyphens.
 #' @param title Single line of text displayed in the dashboard.
 #' @return Absolute study directory, invisibly. Existing folders are refused.
-#' @details Creates seven scripts under R/. The study entry point loads
-#'   dashboard-manifest.R, dashboard-settings.R, release-backend.R,
-#'   study-filters.R, study-cards.R and study-flow.R. The shared app
-#'   supplies load_study_modules() and study_adapter_files. The starter
-#'   shows dated tables and leaves flow registration empty until configured.
+#' @details Writes settings.yml and filters.csv for the shared study loader.
+#'   The starter displays dated tables without local R code. Add optional
+#'   R/custom-cards.R or R/custom-flow.R for study calculations or diagrams.
 #'   Also creates rules.csv, a README, a synthetic test
 #'   and empty data and public asset directories. Does not edit the shared
 #'   app, change the selected study, prepare data or publish a release.
@@ -154,7 +152,8 @@ chain_initialize_dashboard <- function(app_dir, study_id, title = study_id) {
     "shared/release-engine.R", "shared/rules-source.R",
     "shared/card-evaluator.R", "shared/table-evaluator.R",
     "shared/flow-diagram.R", "shared/visualisations.R",
-    "shared/ui.R", "shared/server.R"
+    "shared/study-loader.R", "shared/filter-builder.R",
+    "shared/configured-release.R", "shared/ui.R", "shared/server.R"
   )
   missing <- required[!utils::file_test("-f", file.path(root, required))]
   if (length(missing)) {
@@ -187,8 +186,13 @@ chain_initialize_dashboard <- function(app_dir, study_id, title = study_id) {
     }
   }
 
-  # Keep titles as plain text. Only the validated identifier enters code.
-  writeLines(enc2utf8(title), file.path(project, "title.txt"), useBytes = TRUE)
+  # Store the display title as data, including quotes and punctuation.
+  settings <- list(
+    title = enc2utf8(title),
+    start = "tables",
+    dashboard = list(all_sites_label = "All authorised sites")
+  )
+  yaml::write_yaml(settings, file.path(project, "settings.yml"))
   writeLines("/data/", file.path(project, ".gitignore"))
   writeLines(character(), file.path(project, "www", ".gitkeep"))
   prefix <- gsub("-", "_", chartr("a-z", "A-Z", study_id))
@@ -229,30 +233,58 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
     stop("Supply one existing study_dir.", call. = FALSE)
   }
 
-  modules <- c("study.R", "dashboard-manifest.R", "release-backend.R")
-  adapters <- c(
-    "dashboard-settings.R", "study-filters.R", "study-cards.R", "study-flow.R"
-  )
-  for (module in modules) {
-    path <- file.path(study_dir, "R", module)
-    if (!file.exists(path)) {
-      stop("Missing study module: ", module, call. = FALSE)
+  settings <- file.path(study_dir, "settings.yml")
+  filters <- NULL
+  if (file.exists(settings)) {
+    config <- yaml::read_yaml(settings, eval.expr = FALSE)
+    if (!identical(config$start, "tables") ||
+        !is.character(config$title) || length(config$title) != 1L ||
+        !nzchar(trimws(config$title))) {
+      stop("Check the starter title and start in settings.yml.")
     }
-    code <- parse(file = path, keep.source = FALSE)
-    if (module == "study.R") {
-      uses_adapters <- "study_adapter_files" %in% all.names(code)
+    path <- file.path(study_dir, "filters.csv")
+    if (!file.exists(path)) stop("Missing filters.csv.")
+    filters <- utils::read.csv(
+      path, colClasses = "character", na.strings = character()
+    )
+    fields <- c("card_id", "control", "field", "op", "allowed")
+    if (!all(fields %in% names(filters)) ||
+        any(!nzchar(as.matrix(filters[fields[1:4]]))) ||
+        any(!filters$op %in% c("eq", "nonzero", "pattern", "overdue_days")) ||
+        anyDuplicated(filters[c("card_id", "control")]) ||
+        any(!filters$control %in% names(config$controls))) {
+      stop("Check the controls and field mappings in filters.csv.")
     }
-  }
-
-  # Older three-file starters load only their manifest and release reader.
-  # Check the whole set once a study uses the shared loader or adds adapters.
-  paths <- file.path(study_dir, "R", adapters)
-  if (uses_adapters || any(file.exists(paths))) {
-    for (path in paths) {
+    for (module in c("custom-cards.R", "custom-flow.R")) {
+      path <- file.path(study_dir, "R", module)
+      if (file.exists(path)) parse(file = path, keep.source = FALSE)
+    }
+  } else {
+    modules <- c("study.R", "dashboard-manifest.R", "release-backend.R")
+    adapters <- c(
+      "dashboard-settings.R", "study-filters.R", "study-cards.R", "study-flow.R"
+    )
+    for (module in modules) {
+      path <- file.path(study_dir, "R", module)
       if (!file.exists(path)) {
-        stop("Missing study module: ", basename(path), call. = FALSE)
+        stop("Missing study module: ", module, call. = FALSE)
       }
-      parse(file = path, keep.source = FALSE)
+      code <- parse(file = path, keep.source = FALSE)
+      if (module == "study.R") {
+        uses_adapters <- "study_adapter_files" %in% all.names(code)
+      }
+    }
+
+    # Older three-file starters load only their manifest and release reader.
+    # Check the whole set once a study uses the shared loader or adds adapters.
+    paths <- file.path(study_dir, "R", adapters)
+    if (uses_adapters || any(file.exists(paths))) {
+      for (path in paths) {
+        if (!file.exists(path)) {
+          stop("Missing study module: ", basename(path), call. = FALSE)
+        }
+        parse(file = path, keep.source = FALSE)
+      }
     }
   }
 
@@ -263,6 +295,26 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
   if (!is.data.frame(rules) || !nrow(rules) ||
       !all(required %in% names(rules))) {
     stop("Supply a parsed study catalogue with at least one card.")
+  }
+
+  if (any(!filters$card_id %in% rules$card_id)) {
+    stop("Unknown card in filters.csv.")
+  }
+
+  # A selector must offer choices from an authorised source on a real view.
+  for (id in unique(filters$control)) {
+    item <- config$controls[[id]]
+    if (length(item$view) != 1L || !item$view %in% rules$view_id ||
+        length(item$label) != 1L || !nzchar(item$label)) {
+      stop("Check the view and label for ", id, " in settings.yml.")
+    }
+    if (is.null(item$choices)) {
+      if (length(item$dataset) != 1L || length(item$field) != 1L ||
+          (!is.null(tables) &&
+           !item$field %in% names(tables[[item$dataset]]))) {
+        stop("Check the source table and field for ", id, " in settings.yml.")
+      }
+    }
   }
 
   # A rule that silently ignores a condition could show the wrong cohort.
@@ -287,7 +339,8 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
     if (!is.data.frame(rows)) {
       stop(label, " needs table ", card$dataset, ".")
     }
-    missing <- setdiff(columns, names(rows))
+    selected <- filters$field[filters$card_id == card$card_id]
+    missing <- setdiff(c(columns, selected), names(rows))
     if (length(missing)) {
       stop(label, " is missing columns: ", paste(missing, collapse = ", "))
     }

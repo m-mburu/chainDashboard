@@ -22,11 +22,9 @@ Create a table dashboard and a synthetic teaching exercise. The shared
 application discovers the folder when CHAIN_STUDY matches the study ID.
 }
 \details{
-Creates seven scripts under R/. The study entry point loads
-dashboard-manifest.R, dashboard-settings.R, release-backend.R,
-study-filters.R, study-cards.R and study-flow.R. The shared app
-supplies load_study_modules() and study_adapter_files. The starter
-shows dated tables and leaves flow registration empty until configured.
+Writes settings.yml and filters.csv for the shared study loader.
+The starter displays dated tables without local R code. Add optional
+R/custom-cards.R or R/custom-flow.R for study calculations or diagrams.
 Also creates rules.csv, a README, a synthetic test
 and empty data and public asset directories. Does not edit the shared
 app, change the selected study, prepare data or publish a release.
