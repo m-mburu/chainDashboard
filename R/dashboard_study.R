@@ -233,6 +233,23 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
     stop("Supply one existing study_dir.", call. = FALSE)
   }
 
+  # Wrap base::parse() so syntax errors always name the study module even
+  # when a deep temporary path exceeds R's 128-character parser message limit.
+  parse_study_module <- function(path) {
+    tryCatch(
+      parse(file = path, keep.source = FALSE),
+      error = function(err) {
+        stop(
+          "Could not parse study module ",
+          basename(path),
+          ": ",
+          conditionMessage(err),
+          call. = FALSE
+        )
+      }
+    )
+  }
+
   settings <- file.path(study_dir, "settings.yml")
   filters <- NULL
   if (file.exists(settings)) {
@@ -257,7 +274,7 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
     }
     for (module in c("custom-cards.R", "custom-flow.R")) {
       path <- file.path(study_dir, "R", module)
-      if (file.exists(path)) parse(file = path, keep.source = FALSE)
+      if (file.exists(path)) parse_study_module(path)
     }
   } else {
     modules <- c("study.R", "dashboard-manifest.R", "release-backend.R")
@@ -269,7 +286,7 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
       if (!file.exists(path)) {
         stop("Missing study module: ", module, call. = FALSE)
       }
-      code <- parse(file = path, keep.source = FALSE)
+      code <- parse_study_module(path)
       if (module == "study.R") {
         uses_adapters <- "study_adapter_files" %in% all.names(code)
       }
@@ -283,7 +300,7 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
         if (!file.exists(path)) {
           stop("Missing study module: ", basename(path), call. = FALSE)
         }
-        parse(file = path, keep.source = FALSE)
+        parse_study_module(path)
       }
     }
   }
