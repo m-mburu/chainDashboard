@@ -125,7 +125,12 @@ chain_add_dashboard_card <- function(study_dir, section, view_id, card_id,
 #'   letter and use ASCII letters, digits, underscores or hyphens.
 #' @param title Single line of text displayed in the dashboard.
 #' @return Absolute study directory, invisibly. Existing folders are refused.
-#' @details Creates study modules, rules.csv, a README, a synthetic test
+#' @details Creates seven scripts under R/. The study entry point loads
+#'   dashboard-manifest.R, dashboard-settings.R, release-backend.R,
+#'   study-filters.R, study-cards.R and study-flow.R. The shared app
+#'   supplies load_study_modules() and study_adapter_files. The starter
+#'   shows dated tables and leaves flow registration empty until configured.
+#'   Also creates rules.csv, a README, a synthetic test
 #'   and empty data and public asset directories. Does not edit the shared
 #'   app, change the selected study, prepare data or publish a release.
 #'   The README explains how to opt into preview mode. Live mode requires
@@ -147,6 +152,8 @@ chain_initialize_dashboard <- function(app_dir, study_id, title = study_id) {
   required <- c(
     "app.R", "shared/manifest-builder.R", "shared/package-backend.R",
     "shared/release-engine.R", "shared/rules-source.R",
+    "shared/card-evaluator.R", "shared/table-evaluator.R",
+    "shared/flow-diagram.R", "shared/visualisations.R",
     "shared/ui.R", "shared/server.R"
   )
   missing <- required[!utils::file_test("-f", file.path(root, required))]
@@ -223,12 +230,30 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
   }
 
   modules <- c("study.R", "dashboard-manifest.R", "release-backend.R")
+  adapters <- c(
+    "dashboard-settings.R", "study-filters.R", "study-cards.R", "study-flow.R"
+  )
   for (module in modules) {
     path <- file.path(study_dir, "R", module)
     if (!file.exists(path)) {
       stop("Missing study module: ", module, call. = FALSE)
     }
-    parse(file = path, keep.source = FALSE)
+    code <- parse(file = path, keep.source = FALSE)
+    if (module == "study.R") {
+      uses_adapters <- "study_adapter_files" %in% all.names(code)
+    }
+  }
+
+  # Older three-file starters load only their manifest and release reader.
+  # Check the whole set once a study uses the shared loader or adds adapters.
+  paths <- file.path(study_dir, "R", adapters)
+  if (uses_adapters || any(file.exists(paths))) {
+    for (path in paths) {
+      if (!file.exists(path)) {
+        stop("Missing study module: ", basename(path), call. = FALSE)
+      }
+      parse(file = path, keep.source = FALSE)
+    }
   }
 
   if (is.null(rules)) {
@@ -272,4 +297,106 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
   }
 
   invisible(rules)
+}
+
+#' Choose dashboard forms or variables for one explorer
+#'
+#' @param fields_dt Released field dictionary.
+#' @param form_name One instrument or NULL to list eligible instruments.
+#' @param kind Categorical or numeric explorer.
+#' @param extra_numeric_fields Text fields declared numeric by the study.
+#' @return Eligible instrument names or labelled field choices in dictionary
+#'   order. No eligible fields give an empty character vector.
+#' @export
+#'
+#' @examples
+#' dictionary <- data.frame(
+#'   form_name = "entry", field_type = "text", field_label = "Age",
+#'   variable_field_name = "age", text_validation_type = ""
+#' )
+#' dashboard_codebook_choices(dictionary, "entry", "numeric", "age")
+dashboard_codebook_choices <- function(fields_dt, form_name = NULL,
+                                       kind = c("categorical", "numeric"),
+                                       extra_numeric_fields = character()) {
+  kind <- match.arg(kind)
+  if (!is.null(form_name)) {
+    return(codebook_variable_choices(
+      fields_dt, form_name, kind, extra_numeric_fields
+    ))
+  }
+
+  forms <- unique(as.character(fields_dt$form_name))
+  Filter(function(form) {
+    length(codebook_variable_choices(
+      fields_dt, form, kind, extra_numeric_fields
+    )) > 0L
+  }, forms)
+}
+
+#' Summarise selected sites without adding percentages
+#'
+#' Start with one row per site. Only declared counts contribute to totals.
+#' A proportion uses paired observations with known counts and a positive
+#' combined denominator. Missing counts remain missing if no site reports.
+#'
+#' @param rows Prepared site table with a site_code column.
+#' @param fields Display columns including site_code, in display order.
+#' @param additive Names of count columns that can be summed.
+#' @param sites Selected codes or NULL for all authorised sites.
+#' @param proportions Named list of numerator and denominator column pairs.
+#'   Each name identifies a fraction to recompute from the counts.
+#' @return A data.table in site order. Two or more sites also get a Total
+#'   row. Measures with no aggregation rule have missing totals.
+#' @export
+#'
+#' @examples
+#' counts <- data.frame(site_code = c("A", "B"), cases = 2:3, tests = c(10, 30))
+#' summarise_study_sites(
+#'   counts, c(names(counts), "positive"), c("cases", "tests"),
+#'   proportions = list(positive = c("cases", "tests"))
+#' )
+summarise_study_sites <- function(rows, fields, additive, sites = NULL,
+                                  proportions = list()) {
+  site_code <- NULL
+  required <- c("site_code", setdiff(fields, names(proportions)),
+                unlist(proportions))
+  if (!"site_code" %in% fields || !all(required %in% names(rows))) {
+    stop("Check the site and summary fields.")
+  }
+  selected <- data.table::as.data.table(rows)[site_code != "Total"]
+  if (!is.null(sites)) {
+    selected <- selected[site_code %in% sites]
+  }
+  if (anyDuplicated(selected$site_code)) {
+    stop("Supply one summary row per site.")
+  }
+  data.table::setorder(selected, site_code)
+  n <- nrow(selected)
+  if (n > 1L) {
+    total <- selected[NA_integer_]
+    total[, site_code := "Total"]
+    for (field in intersect(additive, fields)) {
+      values <- selected[[field]]
+      if (!all(is.na(values))) {
+        total[[field]] <- sum(values, na.rm = TRUE)
+      }
+    }
+    selected <- data.table::rbindlist(list(selected, total))
+  }
+
+  # Use the same sites for both counts, even when one count is missing.
+  for (field in names(proportions)) {
+    pair <- proportions[[field]]
+    numerator <- selected[[pair[1L]]][seq_len(n)]
+    denominator <- selected[[pair[2L]]][seq_len(n)]
+    if (n > 1L) {
+      known <- !is.na(numerator) & !is.na(denominator)
+      numerator <- c(numerator, sum(numerator[known]))
+      denominator <- c(denominator, sum(denominator[known]))
+    }
+    fraction <- numerator / denominator
+    fraction[is.na(denominator) | denominator <= 0] <- NA_real_
+    selected[[field]] <- fraction
+  }
+  selected[, fields, with = FALSE]
 }

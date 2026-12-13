@@ -3,23 +3,6 @@ Sys.setenv(CHAIN_STUDY = "{{id}}", {{prefix}}_DEMO = "true")
 source("app.R", local = TRUE)
 stopifnot(!is.null(app), app$release_id == "SYNTHETIC TRAINING DATA")
 
-# Site A has two admissions on the first day. Site B has none on day two.
-rule <- app$dashboard$rules[["daily_enrolment"]]
-for (site in c("A", "B")) {
-  day <- as.Date(if (site == "A") "2026-10-01" else "2026-10-02")
-  result <- app$backend$evaluate_rule(
-    rule,
-    app$fixtures$rule_data,
-    list(site = site, dates = c(day, day))
-  )
-  stopifnot(identical(result$kind, "table"))
-  if (site == "A") {
-    stopifnot(nrow(result$value) == 1L, result$value$enrolled_n == 2L)
-  } else {
-    stopifnot(nrow(result$value) == 0L)
-  }
-}
-
 # Confirm the Shiny download follows the site and date selected on screen.
 shiny::testServer(
   study_server,
@@ -31,15 +14,69 @@ shiny::testServer(
   {
     session$setInputs(
       site = "A",
-      start_date = "2026-10-01",
-      end_date = "2026-10-01"
+      start_date = "2026-12-01",
+      end_date = "2026-12-02"
     )
     display <- results()$daily_enrolment$value
     download <- utils::read.csv(output$csv_daily_enrolment_card)
     stopifnot(
-      nrow(display) == 1L,
-      identical(download$Site, "A"),
+      nrow(display) == 2L, sum(display$enrolled_n) == 3L,
+      identical(download$Site, c("A", "A")),
       identical(download$Admissions, display$enrolled_n)
     )
+  }
+)
+
+#' Check recruitment through the same evaluator used in Shiny
+#'
+#' @param site Selected site or NULL for both sites.
+#' @param dates Inclusive reporting dates.
+#' @param rows Synthetic site-day counts.
+#' @param card Compiled table rule.
+#' @return Table or unavailable result.
+recruitment <- function(site = NULL, dates = app$fixtures$choices$dates,
+                        rows = daily, card = rule) {
+  app$backend$evaluate_rule(
+    card, function(rule) rows, list(site = site, dates = dates)
+  )
+}
+
+rule <- app$dashboard$rules[["daily_enrolment"]]
+daily <- app$fixtures$rule_data(rule)
+days <- app$fixtures$choices$dates
+both <- recruitment()$value
+first <- recruitment(dates = rep(days[1L], 2L))$value
+empty <- recruitment("B", rep(days[2L], 2L))$value
+stopifnot(
+  nrow(both) == 3L, sum(both$enrolled_n) == 7L,
+  nrow(first) == 2L, sum(first$enrolled_n) == 6L,
+  nrow(empty) == 0L, identical(names(empty), names(both))
+)
+
+# One more admission changes the count, while site-days stay fixed.
+changed <- daily
+changed$enrolled_n[2L] <- 2L
+updated <- recruitment(rows = changed)$value
+stopifnot(
+  nrow(updated) == 3L, sum(updated$enrolled_n) == 8L,
+  sum(recruitment("A", rows = changed)$value$enrolled_n) == 4L
+)
+
+# Simulate a field rename after validation and check the actual CSV control.
+broken <- app$dashboard
+broken$rules$daily_enrolment$return_fields <- "unknown"
+result <- recruitment(card = broken$rules$daily_enrolment)
+stopifnot(result$kind == "unavailable")
+shiny::testServer(
+  study_server,
+  args = list(
+    dashboard = broken, backend = app$backend, fixtures = app$fixtures
+  ),
+  {
+    session$setInputs(
+      site = "A", start_date = "2026-12-01", end_date = "2026-12-02"
+    )
+    button <- output$export_control_daily_enrolment_card$html
+    stopifnot(grepl("disabled", button), !grepl("downloadButton", button))
   }
 )

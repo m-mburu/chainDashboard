@@ -23,3 +23,47 @@ dashboard_release <- function(study_dir, title) {
 
   load_and_key_release(path, "{{id}}", title, sites = sites)
 }
+
+#' Bind the catalogue and study functions to one authorised release
+#'
+#' @param study_dir Absolute study directory.
+#' @param rules Dated table rules supplied by the app.
+#' @param title Display title from title.txt.
+#' @return Compiled dashboard with the release's site and date choices.
+release_dashboard <- function(study_dir, rules, title) {
+  release <- dashboard_release(study_dir, title)
+  chainDashboard::chain_validate_dashboard(study_dir, release$tables, rules)
+
+  # Bound the date selector by the earliest available day and the cut-off.
+  # A site with zero rows must still have a usable date selection.
+  end <- as.Date(release$release$cut_off[[1L]])
+  start <- end
+  for (i in seq_len(nrow(rules))) {
+    rows <- release$tables[[rules$dataset[i]]]
+    start <- min(start, rows[[rules$date_field[i]]], na.rm = TRUE)
+  }
+
+  label <- paste(title, release$release$release_id[[1L]], sep = " | ")
+  metadata <- dashboard_manifest(rules, label)
+  settings <- dashboard_settings
+  settings$table_filter <- calculate_study_table
+
+  # Register a diagram only when the study can supply its own counts.
+  flows <- study_flows()
+  if (length(flows)) {
+    if (!is.function(build_study_flow)) {
+      stop("Define build_study_flow() in R/study-flow.R before adding a flow.")
+    }
+    metadata <- add_study_flow_views(metadata, flows)
+    settings$flow <- evaluate_study_flow
+  }
+
+  build_release_dashboard(
+    release, metadata, start, label,
+    choices = list(
+      all_sites_label = settings$all_sites_label,
+      release_context = paste(label, "through", end)
+    ),
+    settings = settings
+  )
+}

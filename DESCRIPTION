@@ -23,8 +23,6 @@ Imports:
 Suggests:
     bit64,
     RSQLite,
-    rstudioapi,
-    shiny,
     testthat (>= 3.0.0),
     tools,
     withr

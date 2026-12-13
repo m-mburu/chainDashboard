@@ -7,9 +7,26 @@ output:
 # {{id}} dashboard
 
 How many admissions did each site record? The example contains three
-site-days. Site A recorded two admissions on 1 October and one on 2 October.
-Site B recorded four on 1 October. Add the admissions to get seven.
+site-days. Site A recorded two admissions on 1 December and one on 2 December.
+Site B recorded four on 1 December. Add the admissions to get seven.
 Counting rows gives three. A missing site-day gives no row.
+
+Go through both dates for site A. The table and CSV should contain two
+rows and three admissions. Both sites together recorded six admissions
+on 1 December. Change the second count to two in `tests/example.R` and
+restart the preview. Site A now has four admissions and both sites have
+eight across the same three rows. Restore the count before running tests.
+
+## Where to make a change
+
+Keep all seven scripts in `R/`. The entry point `study.R` loads the study
+settings, filters, calculations and flow through the shared app loader.
+Set labels in `dashboard-settings.R` and register cards in
+`dashboard-manifest.R`. The release reader and date limits live in
+`release-backend.R`. Apply exclusions in `study-filters.R` before doing
+calculations in `study-cards.R`. The shared app selects the output columns
+for the table and CSV. Leave `study-flow.R` inactive until the team has
+defined the flow counts and their denominators.
 
 ## Try it from the ProposedShiny root
 
@@ -28,8 +45,8 @@ Sys.setenv({{prefix}}_DEMO = "true")
 chainDashboard::run_chain_dashboard("{{id}}", app_dir = ".")
 ```
 
-Choose site A and 1 October 2026. Check that the screen and CSV both
-show two admissions. Select B and 2 October. Explain why an empty result
+Choose site A and 1 December 2026. Check that the screen and CSV both
+show two admissions. Select B and 2 December. Explain why an empty result
 does not prove zero admissions. Stop the app and run
 `Sys.unsetenv("{{prefix}}_DEMO")` before using a real release.
 

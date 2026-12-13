@@ -1,0 +1,11 @@
+#' Apply study restrictions within the selected sites and dates
+#'
+#' @param rule Compiled card. Use rule$id to restrict a change to one card.
+#' @param rows Authorised rows after the shared site and date filters.
+#' @param filters Current session selections, including page controls.
+#' @param status_date Release status date, if supplied.
+#' @return Rows eligible for the study calculation. Preserve empty headings.
+apply_study_table_filters <- function(rule, rows, filters, status_date = NULL) {
+  # The starter has no additional exclusions.
+  rows
+}

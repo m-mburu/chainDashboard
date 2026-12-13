@@ -1,0 +1,47 @@
+#' Describe the study flows to add to the Home page
+#'
+#' @return Named list of flow definitions. An empty list adds no flow.
+study_flows <- function() {
+  # Site-day counts alone cannot establish participant flow.
+  list()
+}
+
+# Supply a function of (rule, rows, filters) when adding a flow. Return
+# stages, named counts, a totals table and a ggplot using the same counts.
+# The study decides whether the dates apply to a particular flow.
+build_study_flow <- NULL
+
+#' Prepare the screen diagram and PNG export from the same study counts
+#'
+#' @param rule Flow rule with the dataset and optional cohort.
+#' @param rows Authorised release rows containing site_code.
+#' @param filters Session selections, including site and dates.
+#' @return A diagram with a downloadable plot, or an unavailable result.
+evaluate_study_flow <- function(rule, rows, filters) {
+  if (!is.data.frame(rows) || !"site_code" %in% names(rows) ||
+      is_unavailable_release_table(rows)) {
+    return(chainDashboard::unavailable_result(
+      rule_id = rule$id, reason = "Study flow data are unavailable."
+    ))
+  }
+
+  selected <- data.table::as.data.table(rows)
+  if (!is.null(filters$site)) {
+    selected <- selected[site_code %in% filters$site]
+  }
+  flow <- build_study_flow(rule, selected, filters)
+  if (!inherits(flow$chart, "ggplot") || !length(flow$stages) ||
+      !length(flow$counts) || !is.data.frame(flow$totals)) {
+    stop("Check the diagram and export for ", rule$id, ".")
+  }
+
+  result <- chainDashboard::rule_result(
+    kind = "plot_spec",
+    rule_id = rule$id,
+    value = flow$totals,
+    plot_type = "study_flow",
+    chart = flow$chart
+  )
+  result$diagram_html <- render_consort_flow_html(flow$stages, flow$counts)
+  result
+}

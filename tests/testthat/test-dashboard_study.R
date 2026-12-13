@@ -6,7 +6,8 @@ testthat::test_that("a starter checks each display field and protects edits", {
   dir.create(file.path(root, "shared"))
   modules <- c(
     "manifest-builder", "package-backend", "release-engine",
-    "rules-source", "ui", "server"
+    "rules-source", "card-evaluator", "table-evaluator", "flow-diagram",
+    "visualisations", "ui", "server"
   )
   file.create(file.path(root, "app.R"))
   file.create(file.path(root, "shared", paste0(modules, ".R")))
@@ -15,6 +16,11 @@ testthat::test_that("a starter checks each display field and protects edits", {
   }
 
   study <- chain_initialize_dashboard(root, "trial-2", "Trial 2")
+  expected <- c(
+    "study.R", "dashboard-manifest.R", "dashboard-settings.R",
+    "release-backend.R", "study-filters.R", "study-cards.R", "study-flow.R"
+  )
+  testthat::expect_setequal(list.files(file.path(study, "R")), expected)
   testthat::expect_equal(readLines(file.path(study, "title.txt")), "Trial 2")
   testthat::expect_true(dir.exists(file.path(study, "data")))
   testthat::expect_false(dir.exists(file.path(study, "data", "current")))
@@ -31,6 +37,12 @@ testthat::test_that("a starter checks each display field and protects edits", {
   tables$enrolment_by_site_day$site_code <- NULL
   testthat::expect_error(chain_validate_dashboard(study, tables), "site_code")
 
+  flow <- file.path(study, "R", "study-flow.R")
+  writeLines("broken <- )", flow)
+  testthat::expect_error(chain_validate_dashboard(study), "study-flow")
+  unlink(flow)
+  testthat::expect_error(chain_validate_dashboard(study), "study-flow")
+
   writeLines("edited", file.path(study, "rules.csv"))
   testthat::expect_error(chain_initialize_dashboard(root, "trial-2"), "new")
   testthat::expect_equal(readLines(file.path(study, "rules.csv")), "edited")
@@ -42,7 +54,8 @@ testthat::test_that("new cards keep existing data and reject invalid edits", {
   file.create(file.path(root, "app.R"))
   modules <- c(
     "manifest-builder", "package-backend", "release-engine",
-    "rules-source", "ui", "server"
+    "rules-source", "card-evaluator", "table-evaluator", "flow-diagram",
+    "visualisations", "ui", "server"
   )
   file.create(file.path(root, "shared", paste0(modules, ".R")))
   study <- chain_initialize_dashboard(root, "trial")
@@ -72,4 +85,40 @@ testthat::test_that("new cards keep existing data and reject invalid edits", {
   testthat::expect_identical(saved, readLines(path))
   testthat::expect_equal(add("other", view = "other_view")$view_id[3],
                          "other_view")
+})
+
+testthat::test_that("totals preserve missing counts and pool denominators", {
+  rows <- data.frame(
+    site_code = c("B", "A"),
+    cases = 2:3,
+    tests = c(10, 30),
+    visits = NA_integer_,
+    score = 1:2
+  )
+  counts <- c("cases", "tests", "visits")
+  result <- summarise_study_sites(
+    rows, c(names(rows), "positive"), counts,
+    proportions = list(positive = c("cases", "tests"))
+  )
+  testthat::expect_equal(result$site_code, c("A", "B", "Total"))
+  testthat::expect_equal(result$positive[3], 0.125)
+  testthat::expect_true(is.na(result$visits[3]) && is.na(result$score[3]))
+  single <- summarise_study_sites(rows, names(rows), counts, "B")
+  testthat::expect_equal(single$cases, 2L)
+  empty <- summarise_study_sites(rows, names(rows), counts, character())
+  testthat::expect_equal(nrow(empty), 0L)
+})
+
+testthat::test_that("numeric overrides apply to both forms and fields", {
+  dictionary <- data.frame(
+    form_name = "entry", field_type = "text", field_label = "Age",
+    variable_field_name = "age", text_validation_type = ""
+  )
+  testthat::expect_length(
+    dashboard_codebook_choices(dictionary, "entry", "numeric"), 0L
+  )
+  forms <- dashboard_codebook_choices(dictionary, NULL, "numeric", "age")
+  testthat::expect_identical(forms, "entry")
+  fields <- dashboard_codebook_choices(dictionary, forms, "numeric", "age")
+  testthat::expect_identical(unname(fields), "age")
 })

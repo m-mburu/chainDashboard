@@ -1,0 +1,14 @@
+#' Calculate the table that the screen and CSV will share
+#'
+#' @param rule Compiled card with its ID and requested columns.
+#' @param rows Authorised rows for the selected sites and dates.
+#' @param filters Current session selections.
+#' @param status_date Release status date, if supplied.
+#' @return A table containing the fields requested by this card.
+calculate_study_table <- function(rule, rows, filters, status_date = NULL) {
+  selected <- apply_study_table_filters(rule, rows, filters, status_date)
+
+  # Add card-specific calculations here, after exclusions. The recruitment
+  # example keeps one row per site-day, even when it contains two admissions.
+  selected
+}

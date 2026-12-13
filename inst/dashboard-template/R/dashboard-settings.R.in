@@ -1,0 +1,5 @@
+# The release determines the permitted sites. This label changes only
+# the wording of the selector for the current worker.
+dashboard_settings <- list(
+  all_sites_label = "All authorised sites"
+)
