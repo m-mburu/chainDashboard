@@ -1,3 +1,18 @@
+flat_codebook_checkbox.Rmd:
+  path: dev/quality/flat_codebook_checkbox.Rmd
+  state: active
+  R: R/codebook_checkbox.R
+  tests: tests/testthat/test-codebook_checkbox.R
+  vignettes: []
+  inflate:
+    flat_file: dev/quality/flat_codebook_checkbox.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: false
+    codecov: false
 flat_dashboard_spec.Rmd:
   path: dev/metadata/flat_dashboard_spec.Rmd
   state: active
@@ -26,7 +41,7 @@ flat_dashboard_study.Rmd:
     check: false
     document: true
     overwrite: 'yes'
-    clean: 'no'
+    clean: false
     codecov: false
 flat_data_quality.Rmd:
   path: dev/quality/flat_data_quality.Rmd

@@ -7,8 +7,10 @@
 dashboard_codebook_choices(
   fields_dt,
   form_name = NULL,
-  kind = c("categorical", "numeric"),
-  extra_numeric_fields = character()
+  kind = c("categorical", "numeric", "checkbox"),
+  extra_numeric_fields = character(),
+  choices_dt = NULL,
+  checkbox_groups = list()
 )
 }
 \arguments{
@@ -16,9 +18,13 @@ dashboard_codebook_choices(
 
 \item{form_name}{One instrument or NULL to list eligible instruments.}
 
-\item{kind}{Categorical or numeric explorer.}
+\item{kind}{Categorical, numeric, or checkbox explorer.}
 
 \item{extra_numeric_fields}{Text fields declared numeric by the study.}
+
+\item{choices_dt}{Optional released choice dictionary (used by \code{checkbox}).}
+
+\item{checkbox_groups}{Optional named list of declared checkbox groups.}
 }
 \value{
 Eligible instrument names or labelled field choices in dictionary

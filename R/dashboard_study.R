@@ -373,8 +373,10 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
 #'
 #' @param fields_dt Released field dictionary.
 #' @param form_name One instrument or NULL to list eligible instruments.
-#' @param kind Categorical or numeric explorer.
+#' @param kind Categorical, numeric, or checkbox explorer.
 #' @param extra_numeric_fields Text fields declared numeric by the study.
+#' @param choices_dt Optional released choice dictionary (used by `checkbox`).
+#' @param checkbox_groups Optional named list of declared checkbox groups.
 #' @return Eligible instrument names or labelled field choices in dictionary
 #'   order. No eligible fields give an empty character vector.
 #' @export
@@ -386,9 +388,20 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
 #' )
 #' dashboard_codebook_choices(dictionary, "entry", "numeric", "age")
 dashboard_codebook_choices <- function(fields_dt, form_name = NULL,
-                                       kind = c("categorical", "numeric"),
-                                       extra_numeric_fields = character()) {
+                                       kind = c("categorical", "numeric",
+                                                "checkbox"),
+                                       extra_numeric_fields = character(),
+                                       choices_dt = NULL,
+                                       checkbox_groups = list()) {
   kind <- match.arg(kind)
+  if (identical(kind, "checkbox")) {
+    return(codebook_checkbox_choices(
+      fields_dt = fields_dt,
+      choices_dt = choices_dt,
+      form_name = form_name,
+      checkbox_groups = checkbox_groups
+    ))
+  }
   if (!is.null(form_name)) {
     return(codebook_variable_choices(
       fields_dt, form_name, kind, extra_numeric_fields
