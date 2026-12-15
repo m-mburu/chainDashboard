@@ -616,3 +616,57 @@ testthat::test_that("summarise_selected_birth_weight_bands supports half_kg and 
   testthat::expect_true("2.5 to 3.0 kg" %in% b1$weight_band)
   testthat::expect_true("1000-1499 g" %in% as.character(b2$weight_band))
 })
+
+testthat::test_that("each threshold opens the next birth weight band", {
+  testthat::expect_equal(
+    as.character(admission_weight_band(c(2499, 2500), "who")),
+    c("1500-2499 g", "2500-3999 g")
+  )
+  testthat::expect_equal(
+    as.character(admission_weight_band(c(1999, 2000), "half_kg")),
+    c("1.5 to 2.0 kg", "2.0 to 2.5 kg")
+  )
+})
+
+testthat::test_that("admission cells retain their exact contributing rows", {
+  admissions <- data.frame(
+    site_code = c("A", "A", "B", "B"),
+    admission_id = c("1", "2", "1", "2"),
+    sex_state = c("female", "Male", "missing", "Indeterminate"),
+    place_state = c("Inborn", "Outborn", "Not known", "inborn"),
+    birth_weight_g = c(2000, 6000, 3000, NA),
+    birth_weight_state = c("valid", "out_of_range", "valid", "unknown"),
+    gest_age_weeks = c(35, NA, 40, 37),
+    gest_age_state = c("valid", "missing", "valid", "valid")
+  )
+  result <- summarise_admission_population(admissions)
+  cells <- result$cells
+  testthat::expect_equal(result$bands[["No valid weight"]], c(2L, 4L))
+  testthat::expect_equal(result$bands[["2.0 to 2.5 kg"]], 1L)
+  weight <- cells[cells$group == "Overall" & cells$label == "Birth weight (kg)"]
+  testthat::expect_equal(weight$median, 2.5)
+  testthat::expect_equal(weight$lower, 2.25)
+  testthat::expect_identical(weight$denominator, 4L)
+  testthat::expect_identical(weight$indices[[1]], c(1L, 3L))
+  testthat::expect_equal(lengths(cells$indices), cells$n)
+  testthat::expect_true("Indeterminate" %in% cells$label)
+  testthat::expect_equal(
+    summarise_admission_population(admissions, "inborn", "sex")$selected,
+    c(1L, 4L)
+  )
+  testthat::expect_equal(
+    summarise_admission_population(admissions, "paired")$selected, c(1L, 3L)
+  )
+  testthat::expect_equal(
+    nrow(summarise_admission_population(admissions[0, ])$cells), 0L
+  )
+  testthat::expect_error(
+    summarise_admission_population(admissions[c(1, 1), ]),
+    class = "chain_monitoring_error"
+  )
+  admissions$birth_weight_g[1] <- NA_real_
+  testthat::expect_error(
+    summarise_admission_population(admissions),
+    class = "chain_monitoring_error"
+  )
+})

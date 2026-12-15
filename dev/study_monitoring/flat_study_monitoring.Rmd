@@ -1769,39 +1769,7 @@ summarise_selected_birth_weight_bands <- function(rows,
 
   has_adm_id <- "admission_id" %in% names(valid)
 
-  if (identical(band_style, "who")) {
-    labels <- c("<1000 g", "1000-1499 g", "1500-2499 g", "2500-3999 g", ">=4000 g")
-    valid[, weight_band := cut(
-      birth_weight_g,
-      breaks = c(-Inf, 1000, 1500, 2500, 4000, Inf),
-      labels = labels,
-      right = FALSE
-    )]
-    out <- valid[, .(
-      admission_n = if (has_adm_id) {
-        as.integer(data.table::uniqueN(admission_id))
-      } else {
-        as.integer(.N)
-      }
-    ), by = .(site_code, weight_band)]
-    out[, weight_band := factor(as.character(weight_band), levels = labels)]
-    data.table::setorder(out, site_code, weight_band)
-    return(out)
-  }
-
-  breaks <- c(0, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, Inf)
-  labels <- c(
-    "Under 1.0 kg", "1.0 to 1.5 kg", "1.5 to 2.0 kg", "2.0 to 2.5 kg",
-    "2.5 to 3.0 kg", "3.0 to 3.5 kg", "3.5 to 4.0 kg", "4.0 to 4.5 kg",
-    "4.5 kg or more"
-  )
-  valid[, weight_band := cut(
-    birth_weight_g / 1000,
-    breaks = breaks,
-    labels = labels,
-    right = FALSE,
-    include.lowest = TRUE
-  )]
+  valid[, weight_band := admission_weight_band(birth_weight_g, band_style)]
   out <- valid[, .(
     admission_n = if (has_adm_id) {
       as.integer(data.table::uniqueN(admission_id))
@@ -1809,7 +1777,9 @@ summarise_selected_birth_weight_bands <- function(rows,
       as.integer(.N)
     }
   ), by = .(site_code, weight_band)]
-  out[, weight_band := as.character(weight_band)]
+  if (band_style == "half_kg") {
+    out[, weight_band := as.character(weight_band)]
+  }
   data.table::setorder(out, site_code, weight_band)
   out
 }
@@ -1848,5 +1818,255 @@ testthat::test_that("summarise_selected_birth_weight_bands supports half_kg and 
   b2 <- summarise_selected_birth_weight_bands(adm, band_style = "who")
   testthat::expect_true("2.5 to 3.0 kg" %in% b1$weight_band)
   testthat::expect_true("1000-1499 g" %in% as.character(b2$weight_band))
+})
+```
+
+## Admission weight intervals
+
+```{r function-admission_weight_band}
+# Fusen needs the @export text here to keep this internal help page.
+#' Classify valid weights with the study's existing chart boundaries
+#'
+#' The population selector and the site plot share the lower-inclusive cut
+#' points so an admission on a boundary belongs to the same group in both.
+#' @param grams Numeric birth weights in grams.
+#' @param style Either "half_kg" or "who".
+#' @return An ordered sequence of factor levels, one value per weight.
+#' @filename study_monitoring
+admission_weight_band <- function(grams, style) {
+  if (identical(style, "who")) {
+    breaks <- c(-Inf, 1000, 1500, 2500, 4000, Inf)
+    labels <- c(
+      "<1000 g", "1000-1499 g", "1500-2499 g", "2500-3999 g", ">=4000 g"
+    )
+  } else {
+    breaks <- c(0, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, Inf)
+    labels <- c(
+      "Under 1.0 kg", "1.0 to 1.5 kg", "1.5 to 2.0 kg", "2.0 to 2.5 kg",
+      "2.5 to 3.0 kg", "3.0 to 3.5 kg", "3.5 to 4.0 kg", "4.0 to 4.5 kg",
+      "4.5 kg or more"
+    )
+  }
+  cut(grams, breaks, labels, right = FALSE, include.lowest = TRUE)
+}
+```
+
+```{r tests-admission_weight_band}
+testthat::test_that("each threshold opens the next birth weight band", {
+  testthat::expect_equal(
+    as.character(admission_weight_band(c(2499, 2500), "who")),
+    c("1500-2499 g", "2500-3999 g")
+  )
+  testthat::expect_equal(
+    as.character(admission_weight_band(c(1999, 2000), "half_kg")),
+    c("1.5 to 2.0 kg", "2.0 to 2.5 kg")
+  )
+})
+```
+
+## Admission characteristics
+
+```{r function-summarise_admission_population}
+#' Describe admissions and retain the rows behind each Table 1 cell
+#'
+#' Compare one selected population across groups. Counts use all selected
+#' admissions in each column. Medians and quartiles use valid measurements
+#' only. Invalid or missing measurements contribute to separate count rows.
+#'
+#' @param rows Authorised admissions after date selection. Each site_code and
+#'   admission_id pair must occur once. Supply sex_state, place_state,
+#'   birth_weight_g, birth_weight_state, gest_age_weeks and gest_age_state.
+#' @param population One of all, inborn, outborn or paired. Paired requires
+#'   valid birth weight and gestational age on the same admission.
+#' @param group_by One of site, sex or place. Missing groups remain visible.
+#' @param band_style Birth weight cut points, either half_kg or who.
+#'   The bands list maps each observed band to input row positions.
+#'   Admissions without a valid weight form a separate group.
+#' @return A list of selected row numbers and a long data.table of cells.
+#'   Each cell contains n, denominator, median, lower and upper quartiles
+#'   (kg or weeks), and indices into rows. Empty selections have no cells.
+#' @export
+#' @filename study_monitoring
+summarise_admission_population <- function(rows,
+                                           population = "all",
+                                           group_by = "site",
+                                           band_style = "half_kg") {
+  fields <- c(
+    "site_code", "admission_id", "sex_state", "place_state",
+    "birth_weight_g", "birth_weight_state", "gest_age_weeks", "gest_age_state"
+  )
+  populations <- c("all", "inborn", "outborn", "paired")
+  groups <- c("site", "sex", "place")
+  if (!is.data.frame(rows) || !all(fields %in% names(rows)) ||
+      !is.character(population) || length(population) != 1L ||
+      !population %in% populations || !is.character(group_by) ||
+      length(group_by) != 1L || !group_by %in% groups ||
+      length(band_style) != 1L || !band_style %in% c("half_kg", "who")) {
+    stop_monitoring_error("Check the admission fields and population choices.")
+  }
+
+  # Never let repeated joins or missing identifiers inflate the denominator.
+  site <- trimws(as.character(rows$site_code))
+  id <- trimws(as.character(rows$admission_id))
+  if (anyNA(site) || anyNA(id) || any(!nzchar(site) | !nzchar(id)) ||
+      any(site == "Overall") || anyDuplicated(data.frame(site, id))) {
+    stop_monitoring_error("Expected one row per site and admission.")
+  }
+
+  # The two studies use different capitalisation and unknown codes.
+  normalise <- function(x) {
+    state <- tolower(trimws(as.character(x)))
+    state[is.na(state) | state == ""] <- "missing"
+    state[state == "not known"] <- "unknown"
+    state
+  }
+  sex <- normalise(rows$sex_state)
+  place <- normalise(rows$place_state)
+  weight <- normalise(rows$birth_weight_state)
+  gestation <- normalise(rows$gest_age_state)
+  exceptions <- c("missing", "unknown", "unresolved", "out_of_range")
+  if (!all(sex %in% c("female", "male", "indeterminate", exceptions)) ||
+      !all(place %in% c("inborn", "outborn", exceptions)) ||
+      !all(c(weight, gestation) %in% c("valid", exceptions)) ||
+      !is.numeric(rows$birth_weight_g) || !is.numeric(rows$gest_age_weeks) ||
+      any(weight == "valid" & !is.finite(rows$birth_weight_g)) ||
+      any(gestation == "valid" & !is.finite(rows$gest_age_weeks))) {
+    stop_monitoring_error("Check the measurement states and valid values.")
+  }
+
+  selected <- switch(
+    population,
+    all = seq_len(nrow(rows)),
+    inborn = which(place == "inborn"),
+    outborn = which(place == "outborn"),
+    paired = which(weight == "valid" & gestation == "valid")
+  )
+  if (!length(selected)) {
+    return(list(selected = selected, cells = data.table::data.table(), bands = list()))
+  }
+
+  # Pool the original observations so unequal sites contribute correctly.
+  labels <- function(state) {
+    text <- gsub("_", " ", state, fixed = TRUE)
+    paste0(toupper(substr(text, 1L, 1L)), substring(text, 2L))
+  }
+  group <- switch(
+    group_by, site = site, sex = labels(sex), place = labels(place)
+  )
+  members <- split(selected, group[selected])
+  members[["Overall"]] <- selected
+
+  # Retain the exact numerator rows even for missingness and zero counts.
+  cells <- list()
+  add_row <- function(section, label, keep, values = NULL) {
+    for (name in names(members)) {
+      base <- members[[name]]
+      indices <- base[keep[base]]
+      quartiles <- rep(NA_real_, 3L)
+      if (!is.null(values) && length(indices)) {
+        quartiles <- stats::quantile(
+          values[indices], c(0.25, 0.5, 0.75), names = FALSE
+        )
+      }
+      cells[[length(cells) + 1L]] <<- data.table::data.table(
+        section = section, label = label, group = name,
+        n = length(indices), denominator = length(base),
+        continuous = !is.null(values),
+        lower = quartiles[1], median = quartiles[2], upper = quartiles[3],
+        indices = list(indices)
+      )
+    }
+  }
+  add_row("Population", "Admissions", rep(TRUE, nrow(rows)))
+  for (field in c("Sex", "Place of birth")) {
+    state <- if (field == "Sex") sex else place
+    for (level in sort(unique(state[selected]))) {
+      add_row(field, labels(level), state == level)
+    }
+  }
+
+  # The valid and excluded counts partition each measurement's denominator.
+  for (field in c("Birth weight", "Gestational age")) {
+    if (field == "Birth weight") {
+      state <- weight
+      add_row(field, "Birth weight (kg)", state == "valid",
+              rows$birth_weight_g / 1000)
+    } else {
+      state <- gestation
+      add_row(field, "Gestational age (weeks)", state == "valid",
+              rows$gest_age_weeks)
+    }
+    for (level in union("missing", intersect(exceptions, state[selected]))) {
+      add_row(field, labels(level), state == level)
+    }
+  }
+
+  # Include admissions without a valid weight in the original denominator.
+  valid <- selected[weight[selected] == "valid"]
+  bands <- split(
+    valid, admission_weight_band(rows$birth_weight_g[valid], band_style),
+    drop = TRUE
+  )
+  excluded <- setdiff(selected, valid)
+  if (length(excluded)) bands[["No valid weight"]] <- excluded
+  list(
+    selected = selected, cells = data.table::rbindlist(cells), bands = bands
+  )
+}
+```
+
+```{r examples-summarise_admission_population}
+admissions <- data.frame(
+  site_code = "A", admission_id = c("1", "2"),
+  sex_state = c("female", "male"), place_state = c("inborn", "outborn"),
+  birth_weight_g = c(3000, NA), birth_weight_state = c("valid", "unknown"),
+  gest_age_weeks = c(39, 37), gest_age_state = "valid"
+)
+profile <- summarise_admission_population(admissions)
+head(profile$cells)
+```
+
+```{r tests-summarise_admission_population}
+testthat::test_that("admission cells retain their exact contributing rows", {
+  admissions <- data.frame(
+    site_code = c("A", "A", "B", "B"),
+    admission_id = c("1", "2", "1", "2"),
+    sex_state = c("female", "Male", "missing", "Indeterminate"),
+    place_state = c("Inborn", "Outborn", "Not known", "inborn"),
+    birth_weight_g = c(2000, 6000, 3000, NA),
+    birth_weight_state = c("valid", "out_of_range", "valid", "unknown"),
+    gest_age_weeks = c(35, NA, 40, 37),
+    gest_age_state = c("valid", "missing", "valid", "valid")
+  )
+  result <- summarise_admission_population(admissions)
+  cells <- result$cells
+  testthat::expect_equal(result$bands[["No valid weight"]], c(2L, 4L))
+  testthat::expect_equal(result$bands[["2.0 to 2.5 kg"]], 1L)
+  weight <- cells[cells$group == "Overall" & cells$label == "Birth weight (kg)"]
+  testthat::expect_equal(weight$median, 2.5)
+  testthat::expect_equal(weight$lower, 2.25)
+  testthat::expect_identical(weight$denominator, 4L)
+  testthat::expect_identical(weight$indices[[1]], c(1L, 3L))
+  testthat::expect_equal(lengths(cells$indices), cells$n)
+  testthat::expect_true("Indeterminate" %in% cells$label)
+  testthat::expect_equal(
+    summarise_admission_population(admissions, "inborn", "sex")$selected,
+    c(1L, 4L)
+  )
+  testthat::expect_equal(
+    summarise_admission_population(admissions, "paired")$selected, c(1L, 3L)
+  )
+  testthat::expect_equal(
+    nrow(summarise_admission_population(admissions[0, ])$cells), 0L
+  )
+  testthat::expect_error(
+    summarise_admission_population(admissions[c(1, 1), ]),
+    class = "chain_monitoring_error"
+  )
+  admissions$birth_weight_g[1] <- NA_real_
+  testthat::expect_error(
+    summarise_admission_population(admissions),
+    class = "chain_monitoring_error"
+  )
 })
 ```

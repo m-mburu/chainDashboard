@@ -126,6 +126,8 @@ chain_add_dashboard_card <- function(study_dir, section, view_id, card_id,
 #' @param title Single line of text displayed in the dashboard.
 #' @return Absolute study directory, invisibly. Existing folders are refused.
 #' @details Writes settings.yml and filters.csv for the shared study loader.
+#'   The optional population_table and query_overview settings are disabled
+#'   until the study supplies admission data and a clinical overview rule.
 #'   The starter displays dated tables without local R code. Add optional
 #'   R/custom-cards.R or R/custom-flow.R for study calculations or diagrams.
 #'   Also creates rules.csv, a README, a synthetic test
@@ -190,7 +192,11 @@ chain_initialize_dashboard <- function(app_dir, study_id, title = study_id) {
   settings <- list(
     title = enc2utf8(title),
     start = "tables",
-    dashboard = list(all_sites_label = "All authorised sites")
+    dashboard = list(
+      all_sites_label = "All authorised sites",
+      population_table = NULL,
+      query_overview = NULL
+    )
   )
   yaml::write_yaml(settings, file.path(project, "settings.yml"))
   writeLines("/data/", file.path(project, ".gitignore"))

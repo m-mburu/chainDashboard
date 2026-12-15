@@ -23,6 +23,8 @@ application discovers the folder when CHAIN_STUDY matches the study ID.
 }
 \details{
 Writes settings.yml and filters.csv for the shared study loader.
+The optional population_table and query_overview settings are disabled
+until the study supplies admission data and a clinical overview rule.
 The starter displays dated tables without local R code. Add optional
 R/custom-cards.R or R/custom-flow.R for study calculations or diagrams.
 Also creates rules.csv, a README, a synthetic test

@@ -20,6 +20,9 @@ testthat::test_that("a starter checks each display field and protects edits", {
   testthat::expect_length(list.files(file.path(study, "R")), 0L)
   config <- yaml::read_yaml(file.path(study, "settings.yml"))
   testthat::expect_identical(config$title, "Trial 2")
+  testthat::expect_true(all(
+    c("population_table", "query_overview") %in% names(config$dashboard)
+  ))
   testthat::expect_true(file.exists(file.path(study, "filters.csv")))
   testthat::expect_true(dir.exists(file.path(study, "data")))
   testthat::expect_false(dir.exists(file.path(study, "data", "current")))
