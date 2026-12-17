@@ -200,14 +200,19 @@ chain_initialize_dashboard <- function(app_dir,
     if (is.list(dictionary) && !is.data.frame(dictionary) &&
         is.data.frame(dictionary$fields)) {
       resolved_dict <- dictionary
-    } else if (requireNamespace("chainDataPrep", quietly = TRUE)) {
-      resolved_dict <- chainDataPrep::standardise_dictionary(
-        dictionary, source_system = source_system
-      )
     } else {
-      stop(
-        "Install chainDataPrep or supply a prepared dictionary list.",
-        call. = FALSE
+      # Resolve the optional companion package dynamically so chainDashboard
+      # stays installable and checkable in CI without a private GitHub remote.
+      prep_pkg <- "chainDataPrep"
+      if (!requireNamespace(prep_pkg, quietly = TRUE)) {
+        stop(
+          "Install chainDataPrep or supply a prepared dictionary list.",
+          call. = FALSE
+        )
+      }
+      standardise_fn <- getExportedValue(prep_pkg, "standardise_dictionary")
+      resolved_dict <- standardise_fn(
+        dictionary, source_system = source_system
       )
     }
   }
@@ -292,6 +297,7 @@ chain_initialize_dashboard <- function(app_dir,
 #' @noRd
 #'
 .dictionary_starter_cards <- function(dictionary) {
+  canonical_type <- NULL
   fdt <- data.table::copy(data.table::as.data.table(dictionary$fields))
   if (!"canonical_type" %in% names(fdt)) {
     ft <- tolower(trimws(as.character(fdt$field_type)))

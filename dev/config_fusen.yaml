@@ -7,11 +7,11 @@ flat_codebook_checkbox.Rmd:
   inflate:
     flat_file: dev/quality/flat_codebook_checkbox.Rmd
     vignette_name: .na
-    open_vignette: true
+    open_vignette: false
     check: false
     document: true
     overwrite: 'yes'
-    clean: false
+    clean: ask
     codecov: false
 flat_dashboard_spec.Rmd:
   path: dev/metadata/flat_dashboard_spec.Rmd
@@ -37,11 +37,11 @@ flat_dashboard_study.Rmd:
   inflate:
     flat_file: dev/flat_dashboard_study.Rmd
     vignette_name: .na
-    open_vignette: true
+    open_vignette: false
     check: false
     document: true
     overwrite: 'yes'
-    clean: false
+    clean: ask
     codecov: false
 flat_data_quality.Rmd:
   path: dev/quality/flat_data_quality.Rmd
@@ -52,11 +52,11 @@ flat_data_quality.Rmd:
   inflate:
     flat_file: dev/quality/flat_data_quality.Rmd
     vignette_name: .na
-    open_vignette: true
+    open_vignette: false
     check: false
     document: true
     overwrite: 'yes'
-    clean: false
+    clean: ask
     codecov: false
 flat_layout.Rmd:
   path: dev/layout/flat_layout.Rmd
@@ -187,11 +187,11 @@ flat_rule_templates.Rmd:
   inflate:
     flat_file: dev/metadata/flat_rule_templates.Rmd
     vignette_name: .na
-    open_vignette: true
+    open_vignette: false
     check: false
     document: true
     overwrite: 'yes'
-    clean: false
+    clean: ask
     codecov: false
 flat_rule_workbook.Rmd:
   path: dev/metadata/flat_rule_workbook.Rmd
@@ -232,11 +232,11 @@ flat_study_monitoring.Rmd:
   inflate:
     flat_file: dev/study_monitoring/flat_study_monitoring.Rmd
     vignette_name: .na
-    open_vignette: true
+    open_vignette: false
     check: false
     document: true
     overwrite: 'yes'
-    clean: false
+    clean: ask
     codecov: false
 flat_study_rule_repository.Rmd:
   path: dev/repositories/flat_study_rule_repository.Rmd

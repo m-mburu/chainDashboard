@@ -500,6 +500,7 @@ write_study_rule_draft <- function(review,
 #' @noRd
 #'
 .build_dictionary_dashboard_settings <- function(dictionary) {
+  canonical_type <- n_opt <- NULL
   fdt <- data.table::copy(data.table::as.data.table(dictionary$fields))
   if (!"canonical_type" %in% names(fdt)) {
     ft <- tolower(trimws(as.character(fdt$field_type)))

@@ -113,7 +113,7 @@ fill_enrolment_grid <- function(daily, sites, period_start, period_end) {
 }
 
 utils::globalVariables(c(
-  ".", ".N", ":=", "consented", "eligible", "eligible_denominator",
+  ".", ".N", ":=", "consented", "date_enrol", "eligible", "eligible_denominator",
   "enrolled", "enrolment_date", "enrolment_rate", "month",
   "period_enrolled", "screened", "screening_date", "site_id",
   "denominator", "numerator", "pooled_period_enrolled", "rate_reason",

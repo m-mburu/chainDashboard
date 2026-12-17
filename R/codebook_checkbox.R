@@ -22,6 +22,7 @@ codebook_checkbox_choices <- function(fields_dt,
                                       choices_dt = NULL,
                                       form_name = NULL,
                                       checkbox_groups = list()) {
+  n_choices <- NULL
   if (!is.data.frame(fields_dt) || !nrow(fields_dt)) {
     return(character())
   }
@@ -211,9 +212,10 @@ summarise_codebook_checkbox <- function(eval_rows,
                                                         "applicable"),
                                         top_combinations = 10L) {
   denominator <- match.arg(denominator)
-  .grp <- .uid <- .raw_clean <- item_label <- item_code <- NULL
-  applicable <- answered <- all_blank <- not_applicable <- unresolved <- NULL
-  is_row_na <- is_row_unres <- app_n <- ans_n <- na_n <- unres_n <- NULL
+  .grp <- .uid <- .raw_clean <- .key <- item_label <- item_code <- NULL
+  raw_code <- applicable <- answered <- all_blank <- not_applicable <- NULL
+  unresolved <- is_row_app <- is_row_ticked <- is_row_na <- is_row_unres <- NULL
+  app_n <- ans_n <- na_n <- unres_n <- NULL
   .lbl_ord <- n_items <- n <- denom_n <- percent_records <- combination <- NULL
 
   make_empty <- function(summary_dt = NULL) {

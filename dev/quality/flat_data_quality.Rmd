@@ -643,6 +643,7 @@ codebook_variable_choices <- function(fields_dt,
                                       form_name,
                                       kind = c("categorical", "numeric"),
                                       extra_numeric_fields = character()) {
+  canonical_type <- NULL
   kind <- match.arg(kind)
   if (!is.data.frame(fields_dt) || !nrow(fields_dt) ||
       length(form_name) != 1L || is.na(form_name) || !nzchar(form_name)) {
