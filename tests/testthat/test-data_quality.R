@@ -202,6 +202,24 @@ testthat::test_that("codebook explorer helpers choose, deduplicate and summarise
   testthat::expect_identical(unname(cat_ch), "sex_adm")
   testthat::expect_identical(unname(num_ch), "birth_weight_adm")
 
+  # Standardised canonical_type dictionaries work without REDCap field_type
+  # strings and show measurement units while excluding PHI identifiers.
+  std_dict <- data.frame(
+    form_name = "enrol",
+    variable_field_name = c("bw", "sex", "patient_name"),
+    field_type = c("REAL", "single-select", "ST"),
+    canonical_type = c("numeric", "categorical", "text"),
+    field_label = c("Birth weight", "Sex", "Patient name"),
+    unit = c("g", "", ""),
+    identifier = c("", "", "y"),
+    stringsAsFactors = FALSE
+  )
+  std_num <- codebook_variable_choices(std_dict, "enrol", "numeric")
+  std_cat <- codebook_variable_choices(std_dict, "enrol", "categorical")
+  testthat::expect_identical(unname(std_num), "bw")
+  testthat::expect_true(grepl("(g)", names(std_num), fixed = TRUE))
+  testthat::expect_identical(unname(std_cat), "sex")
+
   eval_dt <- data.table::data.table(
     form_name = "enrol",
     variable_field_name = "birth_weight_adm",

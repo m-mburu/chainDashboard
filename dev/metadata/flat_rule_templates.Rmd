@@ -224,9 +224,62 @@ suggest_study_rules <- function(dictionary = NULL, checks = NULL,
   }
   checks$decision <- rep("Review", nrow(checks))
   checks$reason <- rep("", nrow(checks))
+  forms_tbl <- if (!is.null(dictionary) && is.data.frame(dictionary$forms) &&
+                   nrow(dictionary$forms) > 0L) {
+    fm <- data.table::copy(data.table::as.data.table(dictionary$forms))
+    data.table::data.table(
+      form_name = as.character(fm$form_name),
+      form_label = if ("form_label" %in% names(fm)) {
+        as.character(fm$form_label)
+      } else {
+        as.character(fm$form_name)
+      },
+      purpose = rep("", nrow(fm)),
+      population = rep("", nrow(fm)),
+      schedule = rep("", nrow(fm)),
+      date_role = rep("", nrow(fm)),
+      notes = rep("", nrow(fm))
+    )
+  } else if (!is.null(dictionary) && is.data.frame(dictionary$fields) &&
+             "form_name" %in% names(dictionary$fields)) {
+    f_u <- unique(as.character(dictionary$fields$form_name))
+    data.table::data.table(
+      form_name = f_u,
+      form_label = f_u,
+      purpose = rep("", length(f_u)),
+      population = rep("", length(f_u)),
+      schedule = rep("", length(f_u)),
+      date_role = rep("", length(f_u)),
+      notes = rep("", length(f_u))
+    )
+  } else {
+    data.table::data.table(
+      form_name = character(), form_label = character(),
+      purpose = character(), population = character(),
+      schedule = character(), date_role = character(), notes = character()
+    )
+  }
+
+  lab_links <- data.table::data.table(
+    source_field = character(),
+    kidms_type = character(),
+    specimen_mapping = character(),
+    confirmed_key = character(),
+    notes = character()
+  )
+  review_items <- data.table::data.table(
+    item = character(),
+    change_type = character(),
+    detail = character(),
+    decision = character(),
+    comments = character()
+  )
+
   structure(
     list(study_id = study_id, version = version, modules = modules,
-         reports = reports, checks = checks, templates = cards),
+         reports = reports, checks = checks, templates = cards,
+         forms_and_visits = forms_tbl, lab_links = lab_links,
+         review = review_items),
     class = "chain_rule_draft"
   )
 }
@@ -328,6 +381,240 @@ preview_study_rules <- function(review, authorised_snapshot, sites = NULL,
 }
 ```
 
+```{r function-write_study_rule_draft}
+#' Write draft dashboard files from a reviewed study rule draft
+#'
+#' Generates `rules.csv`, `filters.csv`, and `settings.yml` inside `draft_dir`
+#' from a reviewed `chain_rule_draft` (and optional standardised dictionary).
+#' Keeps stable card IDs and never modifies or deletes any custom `R/` files.
+#'
+#' @param review Reviewed draft from [suggest_study_rules()] or
+#'   [read_rule_workbook()].
+#' @param draft_dir Directory where draft configuration files will be written
+#'   (created if absent).
+#' @param title Optional single-line display title (defaults to `review$study_id`).
+#' @param dictionary Optional standardised dictionary (`chain_dictionary` or
+#'   list with `fields` and `choices`) used to populate `settings.yml` defaults
+#'   and save metadata-only `dictionary_meta.rds`.
+#' @param allow_unavailable Logical; when `TRUE`, write cards for `"Use"`
+#'   modules even before prepared tables exist (metadata-only drafting).
+#' @return A named list of written paths (`rules`, `filters`, `settings`, and
+#'   optional `dictionary_meta`), invisibly.
+#' @export
+#' @filename rule_templates
+write_study_rule_draft <- function(review,
+                                   draft_dir,
+                                   title = NULL,
+                                   dictionary = NULL,
+                                   allow_unavailable = FALSE) {
+  if (!inherits(review, "chain_rule_draft")) {
+    stop("Supply a chain_rule_draft object.", call. = FALSE)
+  }
+  if (!is.character(draft_dir) || length(draft_dir) != 1L ||
+      is.na(draft_dir) || !nzchar(trimws(draft_dir))) {
+    stop("Supply one draft_dir path.", call. = FALSE)
+  }
+
+  selected <- review$modules$module[review$modules$decision == "Use"]
+  if (!length(selected)) {
+    stop("Select at least one module with decision = 'Use'.", call. = FALSE)
+  }
+
+  reports <- review$reports
+  keep <- reports$module %in% selected
+  if (!isTRUE(allow_unavailable)) {
+    keep <- keep & reports$available == "Yes"
+  }
+  if (!any(keep)) {
+    stop("No selected reports are available to write.", call. = FALSE)
+  }
+
+  idx <- match(reports$card_id[keep], review$templates$card_id)
+  if (anyNA(idx)) {
+    stop("Unknown card reference in draft reports.", call. = FALSE)
+  }
+  cards <- data.table::copy(review$templates[idx])
+  cards$card_title <- reports$title[keep]
+  cards$module <- NULL
+
+  dir.create(draft_dir, recursive = TRUE, showWarnings = FALSE)
+  rules_path <- file.path(draft_dir, "rules.csv")
+  filters_path <- file.path(draft_dir, "filters.csv")
+  settings_path <- file.path(draft_dir, "settings.yml")
+
+  # Write rules.csv and verify through the package CSV reader.
+  utils::write.csv(
+    as.data.frame(cards), rules_path, row.names = FALSE, fileEncoding = "UTF-8"
+  )
+  read_study_rules_csv(rules_path)
+
+  filters_df <- data.frame(
+    card_id = character(),
+    control = character(),
+    field = character(),
+    op = character(),
+    allowed = character(),
+    stringsAsFactors = FALSE
+  )
+  utils::write.csv(
+    filters_df, filters_path, row.names = FALSE, fileEncoding = "UTF-8"
+  )
+
+  display_title <- if (is.character(title) && length(title) == 1L &&
+                       !is.na(title) && nzchar(trimws(title))) {
+    enc2utf8(trimws(title))
+  } else {
+    enc2utf8(review$study_id)
+  }
+
+  settings <- list(
+    title = display_title,
+    start = "tables",
+    dashboard = list(
+      all_sites_label = "All authorised sites",
+      population_table = NULL,
+      query_overview = NULL
+    )
+  )
+
+  meta_path <- NULL
+  if (!is.null(dictionary) && is.list(dictionary) &&
+      is.data.frame(dictionary$fields) && nrow(dictionary$fields) > 0L) {
+    dict_settings <- .build_dictionary_dashboard_settings(dictionary)
+    settings$dashboard <- utils::modifyList(settings$dashboard, dict_settings)
+    meta_path <- file.path(draft_dir, "dictionary_meta.rds")
+    meta_obj <- list(
+      metadata = dictionary$metadata,
+      forms = dictionary$forms,
+      fields = dictionary$fields,
+      choices = dictionary$choices,
+      diagnostics = dictionary$diagnostics
+    )
+    saveRDS(meta_obj, meta_path)
+  }
+
+  yaml::write_yaml(settings, settings_path)
+
+  invisible(list(
+    rules = rules_path,
+    filters = filters_path,
+    settings = settings_path,
+    dictionary_meta = meta_path
+  ))
+}
+
+#' Build default Shiny dashboard settings from a standardised dictionary
+#'
+#' Extracts `default_form`, `form_labels`, low-cardinality categorical
+#' `split_choices`, and draft `clinical_bounds`, excluding PHI identifiers and
+#' display-only fields.
+#'
+#' @param dictionary List or `chain_dictionary` with `fields` (and optional
+#'   `choices`, `forms`).
+#' @return Named list of `dashboard:` YAML settings.
+#' @noRd
+#' @filename rule_templates
+.build_dictionary_dashboard_settings <- function(dictionary) {
+  fdt <- data.table::copy(data.table::as.data.table(dictionary$fields))
+  if (!"canonical_type" %in% names(fdt)) {
+    ft <- tolower(trimws(as.character(fdt$field_type)))
+    vt <- if ("text_validation_type" %in% names(fdt)) {
+      tolower(trimws(as.character(fdt$text_validation_type)))
+    } else {
+      rep("", nrow(fdt))
+    }
+    fdt[, canonical_type := data.table::fcase(
+      ft %in% c("radio", "dropdown", "yesno", "truefalse"), "categorical",
+      ft == "checkbox", "checkbox",
+      ft == "calc", "calculated",
+      ft == "descriptive", "display",
+      ft == "slider" | (ft == "text" & grepl("^(integer|number)", vt)),
+      "numeric",
+      default = "text"
+    )]
+  }
+  if ("identifier" %in% names(fdt)) {
+    is_phi <- tolower(trimws(as.character(fdt$identifier))) %in%
+      c("y", "yes", "true", "1")
+    fdt <- fdt[!is_phi]
+  }
+  fdt <- fdt[canonical_type != "display"]
+
+  form_names <- unique(as.character(fdt$form_name))
+  default_form <- if (length(form_names) > 0L) form_names[[1L]] else NULL
+
+  form_labels <- list()
+  if (is.data.frame(dictionary$forms) &&
+      all(c("form_name", "form_label") %in% names(dictionary$forms))) {
+    for (i in seq_len(nrow(dictionary$forms))) {
+      fn <- as.character(dictionary$forms$form_name[[i]])
+      fl <- as.character(dictionary$forms$form_label[[i]])
+      if (nzchar(fn) && nzchar(fl)) {
+        form_labels[[fn]] <- fl
+      }
+    }
+  } else {
+    for (fn in form_names) {
+      lbl <- gsub("[_-]+", " ", fn)
+      lbl <- paste0(toupper(substr(lbl, 1L, 1L)), substr(lbl, 2L, nchar(lbl)))
+      form_labels[[fn]] <- lbl
+    }
+  }
+
+  # Propose up to 6 low-cardinality categorical fields as split choices.
+  split_choices <- list(Site = "site_code")
+  cat_fields <- fdt[canonical_type == "categorical"]
+  if (nrow(cat_fields) > 0L && is.data.frame(dictionary$choices) &&
+      nrow(dictionary$choices) > 0L) {
+    cdt <- data.table::as.data.table(dictionary$choices)
+    counts <- cdt[, .(n_opt = .N), by = variable_field_name]
+    low_card <- counts[n_opt >= 2L & n_opt <= 8L]$variable_field_name
+    cat_fields <- cat_fields[variable_field_name %in% low_card]
+  }
+  if (nrow(cat_fields) > 0L) {
+    pick <- utils::head(seq_len(nrow(cat_fields)), 6L)
+    for (i in pick) {
+      lbl <- trimws(as.character(cat_fields$field_label[[i]]))
+      var <- as.character(cat_fields$variable_field_name[[i]])
+      if (!nzchar(lbl)) {
+        lbl <- var
+      }
+      if (nchar(lbl) > 45L) {
+        lbl <- paste0(substr(lbl, 1L, 42L), "...")
+      }
+      if (!lbl %in% names(split_choices)) {
+        split_choices[[lbl]] <- var
+      }
+    }
+  }
+
+  # Extract numeric validation bounds marked as dictionary drafts for review.
+  clinical_bounds <- list()
+  num_fields <- fdt[canonical_type == "numeric"]
+  if (nrow(num_fields) > 0L &&
+      all(c("validation_min", "validation_max") %in% names(num_fields))) {
+    for (i in seq_len(nrow(num_fields))) {
+      lo <- suppressWarnings(as.numeric(num_fields$validation_min[[i]]))
+      hi <- suppressWarnings(as.numeric(num_fields$validation_max[[i]]))
+      if (is.finite(lo) && is.finite(hi) && lo < hi) {
+        var <- as.character(num_fields$variable_field_name[[i]])
+        clinical_bounds[[var]] <- c(lo, hi)
+      }
+    }
+  }
+
+  out <- list(
+    form_labels = form_labels,
+    default_form = default_form,
+    split_choices = split_choices
+  )
+  if (length(clinical_bounds) > 0L) {
+    out$clinical_bounds <- clinical_bounds
+  }
+  out
+}
+```
+
 ```{r tests-rule_templates}
 test_that("one module supplies a daily table, headline and cumulative curve", {
   daily <- data.frame(
@@ -400,5 +687,59 @@ test_that("worklists keep only the selected sites and display columns", {
   expect_equal(out$admission_id, "01")
   expect_false("private_note" %in% names(out))
   expect_gt(nrow(review$unavailable), 0L)
+})
+
+test_that("write_study_rule_draft creates valid draft files and preserves custom R", {
+  tables <- list(
+    enrolment_by_site_day = data.frame(
+      site_code = "A", date_enrol = as.Date("2026-01-05"), enrolled_n = 2L
+    )
+  )
+  dict <- list(
+    metadata = data.frame(source_system = "redcap", stringsAsFactors = FALSE),
+    forms = data.frame(
+      form_name = "enrol", form_label = "Enrolment", stringsAsFactors = FALSE
+    ),
+    fields = data.frame(
+      variable_field_name = c("bw", "sex", "phi_id"),
+      form_name = "enrol",
+      field_type = c("text", "radio", "text"),
+      canonical_type = c("numeric", "categorical", "text"),
+      field_label = c("Birth weight", "Sex", "Patient ID"),
+      validation_min = c("300", "", ""),
+      validation_max = c("6500", "", ""),
+      identifier = c("", "", "y"),
+      stringsAsFactors = FALSE
+    ),
+    choices = data.frame(
+      variable_field_name = c("sex", "sex"),
+      raw_code = c("01", "02"),
+      label = c("Female", "Male"),
+      stringsAsFactors = FALSE
+    ),
+    diagnostics = data.frame()
+  )
+  draft <- suggest_study_rules(
+    source_catalogue = tables, study_id = "demo_draft", version = "1"
+  )
+  draft$modules$decision[draft$modules$module == "enrolment"] <- "Use"
+
+  out_dir <- withr::local_tempdir()
+  dir.create(file.path(out_dir, "R"))
+  custom_file <- file.path(out_dir, "R", "custom-cards.R")
+  writeLines("# custom study logic", custom_file)
+
+  written <- write_study_rule_draft(
+    draft, out_dir, title = "Demo Study", dictionary = dict
+  )
+  expect_true(all(file.exists(c(
+    written$rules, written$filters, written$settings, written$dictionary_meta
+  ))))
+  expect_identical(readLines(custom_file), "# custom study logic")
+  cfg <- yaml::read_yaml(written$settings)
+  expect_identical(cfg$title, "Demo Study")
+  expect_identical(cfg$dashboard$default_form, "enrol")
+  expect_identical(cfg$dashboard$clinical_bounds$bw, c(300, 6500))
+  expect_false("phi_id" %in% unlist(cfg$dashboard$split_choices))
 })
 ```

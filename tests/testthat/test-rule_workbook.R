@@ -58,3 +58,48 @@ test_that("a skipped module needs a reason and duplicate IDs fail", {
   writexl::write_xlsx(sheets, file)
   expect_error(read_rule_workbook(file, draft), "Reports row 3")
 })
+
+test_that("refresh_rule_draft preserves unaffected decisions and flags changes", {
+  c1 <- data.frame(
+    form_name = "visit", field = c("wt", "visit_date", "old_q"),
+    check = c("range", "required", "required"),
+    evidence = c("min=300; max=6500", "y", "y"),
+    branching_logic = c("", "[done]='1'", ""),
+    dictionary_version = "v1",
+    stringsAsFactors = FALSE
+  )
+  d1 <- suggest_study_rules(checks = c1, version = "1")
+  d1$modules$decision[1] <- "Use"
+  d1$checks$decision <- c("Use", "Use", "Skip")
+  d1$checks$reason <- c("", "", "Legacy field")
+
+  c2 <- data.frame(
+    form_name = "visit", field = c("wt", "visit_date", "new_q"),
+    check = c("range", "required", "required"),
+    evidence = c("min=300; max=6500", "n", "y"),
+    branching_logic = c("", "[done]='1'", ""),
+    dictionary_version = "v2",
+    stringsAsFactors = FALSE
+  )
+  d2 <- suggest_study_rules(checks = c2, version = "2")
+  ref <- refresh_rule_draft(d1, d2)
+
+  expect_identical(ref$modules$decision[1], "Use")
+  expect_identical(ref$checks$decision[ref$checks$field == "wt"], "Use")
+  expect_identical(ref$checks$decision[ref$checks$field == "visit_date"], "Review")
+  expect_identical(ref$checks$decision[ref$checks$field == "new_q"], "Review")
+  expect_identical(ref$removed_checks$field, "old_q")
+  expect_setequal(ref$review$change_type, c("modified", "added", "removed"))
+
+  wb <- tempfile(fileext = ".xlsx")
+  on.exit(unlink(wb), add = TRUE)
+  write_rule_workbook(ref, wb)
+  expect_setequal(
+    readxl::excel_sheets(wb),
+    c("Start", "Forms_and_visits", "Modules", "Reports",
+      "Checks", "Lab_links", "Review")
+  )
+  re1 <- read_rule_workbook(wb, ref)
+  re2 <- read_rule_workbook(wb, re1)
+  expect_equal(re1, re2)
+})

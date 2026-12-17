@@ -38,23 +38,57 @@ codebook_variable_choices <- function(fields_dt,
     return(character())
   }
 
+  # Exclude declared PHI identifiers and display-only notes when marked.
+  if ("identifier" %in% names(fdt)) {
+    is_phi <- tolower(trimws(as.character(fdt$identifier))) %in%
+      c("y", "yes", "true", "1")
+    fdt <- fdt[!is_phi]
+  }
+  if (!nrow(fdt)) {
+    return(character())
+  }
+
+  has_canonical <- "canonical_type" %in% names(fdt)
   sub <- if (identical(kind, "categorical")) {
-    fdt[field_type %in% c("radio", "dropdown", "yesno", "truefalse")]
+    if (has_canonical) {
+      fdt[tolower(trimws(as.character(canonical_type))) == "categorical"]
+    } else {
+      fdt[field_type %in% c("radio", "dropdown", "yesno", "truefalse")]
+    }
   } else {
-    fdt[
-      field_type == "text" &
-        (grepl("^(number|integer)", tolower(text_validation_type)) |
-          variable_field_name %in% extra_numeric_fields)
-    ]
+    if (has_canonical) {
+      fdt[
+        tolower(trimws(as.character(canonical_type))) == "numeric" |
+          variable_field_name %in% extra_numeric_fields
+      ]
+    } else {
+      fdt[
+        field_type == "text" &
+          (grepl("^(number|integer)", tolower(text_validation_type)) |
+            variable_field_name %in% extra_numeric_fields)
+      ]
+    }
   }
   if (!nrow(sub)) {
     return(character())
   }
 
-  short_lbl <- ifelse(
-    nchar(sub$field_label) > 65L,
-    paste0(substr(sub$field_label, 1L, 62L), "..."),
+  units_val <- if ("unit" %in% names(sub)) {
+    u <- trimws(as.character(sub$unit))
+    u[is.na(u)] <- ""
+    u
+  } else {
+    rep("", nrow(sub))
+  }
+  base_lbl <- ifelse(
+    nzchar(units_val),
+    paste0(sub$field_label, " (", units_val, ")"),
     sub$field_label
+  )
+  short_lbl <- ifelse(
+    nchar(base_lbl) > 65L,
+    paste0(substr(base_lbl, 1L, 62L), "..."),
+    base_lbl
   )
   labels <- paste0(short_lbl, " [", sub$variable_field_name, "]")
   stats::setNames(sub$variable_field_name, labels)

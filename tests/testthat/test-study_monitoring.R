@@ -670,3 +670,36 @@ testthat::test_that("admission cells retain their exact contributing rows", {
     class = "chain_monitoring_error"
   )
 })
+
+testthat::test_that("daily and selected-week enrolment helpers match both study policies", {
+  monday <- as.Date("2026-01-05")
+  tuesday <- monday + 1L
+  rows <- data.frame(
+    site_code = c("A", "A", "A", "B", "A", "Total", "B"),
+    admission_id = c("A1", "A1", "A2", "B1", "A3", "T1", "B2"),
+    date_enrol = as.Date(c(
+      monday, monday, monday, monday, tuesday, monday, NA
+    )),
+    stringsAsFactors = FALSE
+  )
+
+  daily <- summarise_daily_enrolment(rows, study_start = monday)
+  testthat::expect_false("Total" %in% daily$site_code)
+  testthat::expect_equal(sum(daily$enrolled_n), 4L)
+  testthat::expect_equal(daily[site_code == "A"]$cumulative_n, c(2L, 3L))
+  testthat::expect_equal(daily[site_code == "B"]$cumulative_n, 1L)
+
+  wk_sel_tue <- summarise_selected_week_enrolment(
+    daily, dates = c(tuesday, tuesday), policy = "selected_days"
+  )
+  wk_whole_tue <- summarise_selected_week_enrolment(
+    daily, dates = c(tuesday, tuesday), policy = "whole_weeks"
+  )
+  wk_whole_mon <- summarise_selected_week_enrolment(
+    daily, dates = c(monday, monday), policy = "whole_weeks"
+  )
+
+  testthat::expect_equal(wk_sel_tue$enrolled_n, 1L)
+  testthat::expect_equal(nrow(wk_whole_tue), 0L)
+  testthat::expect_equal(wk_whole_mon$enrolled_n, c(3L, 1L))
+})

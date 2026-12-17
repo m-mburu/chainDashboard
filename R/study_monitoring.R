@@ -286,6 +286,106 @@ summarise_admission_population <- function(rows,
   )
 }
 
+#' Summarise daily enrolments by site for a verified counting key
+#'
+#' Counts distinct non-blank admission or participant keys per site and
+#' enrolment date without modifying the existing monthly
+#' [summarise_enrolments()] contract. Undated records stay out of dated totals.
+#'
+#' @param records Data frame or `data.table` carrying `site_code`,
+#'   `date_enrol`, and the verified counting key (`key_col`).
+#' @param key_col Scalar character name of the unique counting key column
+#'   (default `"admission_id"`).
+#' @param study_start Optional scalar `Date` defining study week 1; defaults
+#'   to the earliest dated enrolment.
+#' @param period_start,period_end Optional inclusive `Date` bounds.
+#' @param sites Optional character vector of authorised site codes.
+#' @return A `data.table` with `site_code`, `date_enrol`, `study_week`,
+#'   `week_start`, `week_end`, `enrolled_n`, and `cumulative_n`. Stored
+#'   `Total` rows are never included.
+#' @examples
+#' rows <- data.frame(
+#'   site_code = c("A", "A", "B"),
+#'   admission_id = c("1", "2", "3"),
+#'   date_enrol = as.Date(c("2026-01-05", "2026-01-06", "2026-01-05"))
+#' )
+#' summarise_daily_enrolment(rows, study_start = as.Date("2026-01-05"))
+#' @export
+#'
+summarise_daily_enrolment <- function(records,
+                                      key_col = "admission_id",
+                                      study_start = NULL,
+                                      period_start = NULL,
+                                      period_end = NULL,
+                                      sites = NULL) {
+  if (!is.data.frame(records)) {
+    stop_monitoring_error("Supply enrolment records as a data.frame.")
+  }
+  req <- c("site_code", "date_enrol", key_col)
+  missing_cols <- setdiff(req, names(records))
+  if (length(missing_cols) > 0L) {
+    stop_monitoring_error(paste(
+      "Enrolment records are missing required columns:",
+      paste(missing_cols, collapse = ", ")
+    ))
+  }
+
+  dt <- data.table::copy(data.table::as.data.table(records))
+  dt[, site_code := trimws(as.character(site_code))]
+  dt[, date_enrol := as.Date(date_enrol)]
+  key_vals <- trimws(as.character(dt[[key_col]]))
+  if (anyNA(key_vals) || any(!nzchar(key_vals))) {
+    stop_monitoring_error(paste(
+      "Every enrolment row needs a non-blank", key_col, "value."
+    ))
+  }
+  dt[, .count_key := key_vals]
+
+  dt <- dt[!is.na(site_code) & nzchar(site_code) & site_code != "Total"]
+  if (!is.null(sites)) {
+    dt <- dt[site_code %in% as.character(sites)]
+  }
+  dt <- dt[!is.na(date_enrol)]
+  if (!is.null(period_start)) {
+    dt <- dt[date_enrol >= as.Date(period_start)]
+  }
+  if (!is.null(period_end)) {
+    dt <- dt[date_enrol <= as.Date(period_end)]
+  }
+
+  if (!nrow(dt)) {
+    return(data.table::data.table(
+      site_code = character(),
+      date_enrol = as.Date(character()),
+      study_week = integer(),
+      week_start = as.Date(character()),
+      week_end = as.Date(character()),
+      enrolled_n = integer(),
+      cumulative_n = integer()
+    ))
+  }
+
+  anchor <- if (!is.null(study_start)) {
+    as.Date(study_start)
+  } else {
+    min(dt$date_enrol)
+  }
+  dt[, study_week := as.integer(floor(as.numeric(date_enrol - anchor) / 7)) + 1L]
+  dt[, week_start := anchor + 7L * (study_week - 1L)]
+  dt[, week_end := week_start + 6L]
+
+  site_code <- date_enrol <- study_week <- week_start <- week_end <- NULL
+  enrolled_n <- cumulative_n <- .count_key <- NULL
+  daily <- dt[
+    ,
+    .(enrolled_n = data.table::uniqueN(.count_key)),
+    by = .(site_code, date_enrol, study_week, week_start, week_end)
+  ]
+  data.table::setorder(daily, site_code, date_enrol)
+  daily[, cumulative_n := cumsum(enrolled_n), by = site_code]
+  daily
+}
+
 # Fusen needs the @export text here to keep this internal help page.
 #' Summarise enrolment records by site and month
 #'
@@ -823,6 +923,80 @@ summarise_selected_birth_weight_bands <- function(rows,
   }
   data.table::setorder(out, site_code, weight_band)
   out
+}
+
+#' Summarise weekly enrolments over selected days or whole weeks
+#'
+#' Supports both approved weekly reporting policies: `"selected_days"`
+#' (NeoKPN policy summing only days inside the inclusive date window,
+#' including partial weeks) and `"whole_weeks"` (NeoBAC 2 policy filtering
+#' whole weeks by `week_start`).
+#'
+#' @param daily Daily enrolment table containing `site_code`, `date_enrol`,
+#'   `study_week`, `week_start`, `week_end`, and `enrolled_n`.
+#' @param dates Optional length-2 inclusive `Date` range.
+#' @param sites Optional character vector of authorised site codes.
+#' @param policy `"selected_days"` or `"whole_weeks"`.
+#' @return A `data.table` ordered by `site_code` and `study_week`.
+#' @export
+#'
+summarise_selected_week_enrolment <- function(daily,
+                                              dates = NULL,
+                                              sites = NULL,
+                                              policy = c(
+                                                "selected_days", "whole_weeks"
+                                              )) {
+  policy <- match.arg(policy)
+  req <- c(
+    "site_code", "date_enrol", "study_week", "week_start",
+    "week_end", "enrolled_n"
+  )
+  if (!is.data.frame(daily) || !all(req %in% names(daily))) {
+    stop_monitoring_error(paste(
+      "Daily enrolment table needs:", paste(req, collapse = ", ")
+    ))
+  }
+
+  dt <- data.table::copy(data.table::as.data.table(daily))
+  dt <- dt[!is.na(site_code) & nzchar(site_code) & site_code != "Total"]
+  if (!is.null(sites)) {
+    dt <- dt[site_code %in% as.character(sites)]
+  }
+  dt[, date_enrol := as.Date(date_enrol)]
+  dt[, week_start := as.Date(week_start)]
+  dt[, week_end := as.Date(week_end)]
+  dt <- dt[!is.na(date_enrol)]
+
+  if (!is.null(dates)) {
+    if (!inherits(dates, "Date") || length(dates) != 2L ||
+        anyNA(dates) || dates[1L] > dates[2L]) {
+      stop_monitoring_error("Supply two ordered Date bounds.")
+    }
+    if (identical(policy, "selected_days")) {
+      dt <- dt[date_enrol >= dates[1L] & date_enrol <= dates[2L]]
+    } else {
+      dt <- dt[week_start >= dates[1L] & week_start <= dates[2L]]
+    }
+  }
+
+  if (!nrow(dt)) {
+    return(data.table::data.table(
+      site_code = character(),
+      study_week = integer(),
+      week_start = as.Date(character()),
+      week_end = as.Date(character()),
+      enrolled_n = integer()
+    ))
+  }
+
+  site_code <- study_week <- week_start <- week_end <- enrolled_n <- NULL
+  weekly <- dt[
+    ,
+    .(enrolled_n = as.integer(sum(enrolled_n))),
+    by = .(site_code, study_week, week_start, week_end)
+  ]
+  data.table::setorder(weekly, site_code, study_week)
+  weekly
 }
 
 # Fusen needs the @export text to keep this internal help page.

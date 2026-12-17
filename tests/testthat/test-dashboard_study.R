@@ -67,6 +67,47 @@ testthat::test_that("a starter checks each display field and protects edits", {
   writeLines("edited", file.path(study, "rules.csv"))
   testthat::expect_error(chain_initialize_dashboard(root, "trial-2"), "new")
   testthat::expect_equal(readLines(file.path(study, "rules.csv")), "edited")
+
+  # Dictionary-driven initialisation adds matching codebook cards and settings.
+  dict <- list(
+    metadata = data.frame(source_system = "openclinica", stringsAsFactors = FALSE),
+    forms = data.frame(
+      form_name = "enrol", form_label = "Enrolment", stringsAsFactors = FALSE
+    ),
+    fields = data.frame(
+      variable_field_name = c("bw", "sex", "signs", "name_phi"),
+      form_name = "enrol",
+      field_type = c("text", "radio", "checkbox", "text"),
+      canonical_type = c("numeric", "categorical", "checkbox", "text"),
+      field_label = c("Birth weight", "Sex", "Signs", "Full name"),
+      validation_min = c("300", "", "", ""),
+      validation_max = c("6500", "", "", ""),
+      required = c(TRUE, TRUE, FALSE, FALSE),
+      identifier = c("", "", "", "y"),
+      stringsAsFactors = FALSE
+    ),
+    choices = data.frame(
+      variable_field_name = c("sex", "sex", "signs", "signs"),
+      raw_code = c("01", "02", "01", "02"),
+      label = c("Female", "Male", "Fever", "Grunting"),
+      stringsAsFactors = FALSE
+    ),
+    diagnostics = data.frame()
+  )
+  dict_study <- chain_initialize_dashboard(
+    root, "dict_demo", "Dictionary Study", dictionary = dict
+  )
+  testthat::expect_true(file.exists(file.path(dict_study, "dictionary_meta.rds")))
+  d_rules <- read_study_rules_csv(file.path(dict_study, "rules.csv"))
+  testthat::expect_true(all(c(
+    "daily_enrolment", "clinical_form_completeness_card",
+    "codebook_num_hist_plot", "codebook_cat_bar_plot",
+    "codebook_cb_overall_plot"
+  ) %in% d_rules$card_id))
+  d_cfg <- yaml::read_yaml(file.path(dict_study, "settings.yml"))
+  testthat::expect_identical(d_cfg$dashboard$default_form, "enrol")
+  testthat::expect_identical(d_cfg$dashboard$clinical_bounds$bw, c(300, 6500))
+  testthat::expect_false("name_phi" %in% unlist(d_cfg$dashboard$split_choices))
 })
 
 testthat::test_that("new cards keep existing data and reject invalid edits", {

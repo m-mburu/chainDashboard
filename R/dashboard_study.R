@@ -124,8 +124,18 @@ chain_add_dashboard_card <- function(study_dir, section, view_id, card_id,
 #' @param study_id Lower-case folder and release identifier. Start with a
 #'   letter and use ASCII letters, digits, underscores or hyphens.
 #' @param title Single line of text displayed in the dashboard.
+#' @param dictionary Optional standardised `chain_dictionary`, list with
+#'   `fields` and `choices`, or path to a dictionary file (standardised via
+#'   `chainDataPrep::standardise_dictionary()` when installed).
+#' @param source_system Optional database format passed when `dictionary` is
+#'   a file path or raw table (`"auto"`, `"redcap"`, `"openclinica"`, `"odk"`,
+#'   or `"standard_csv"`).
 #' @return Absolute study directory, invisibly. Existing folders are refused.
 #' @details Writes settings.yml and filters.csv for the shared study loader.
+#'   When `dictionary` is supplied, also populates `default_form`,
+#'   `form_labels`, low-cardinality `split_choices`, draft `clinical_bounds`,
+#'   matching codebook explorer and completeness cards in `rules.csv`, and a
+#'   metadata-only `dictionary_meta.rds` file with zero participant rows.
 #'   The optional population_table and query_overview settings are disabled
 #'   until the study supplies admission data and a clinical overview rule.
 #'   The starter displays dated tables without local R code. Add optional
@@ -143,7 +153,11 @@ chain_add_dashboard_card <- function(study_dir, section, view_id, card_id,
 #' # project <- chain_initialize_dashboard(".", "demo_2", "Training study")
 #' # chain_validate_dashboard(project)
 #' # See demo_2/README.md before launching the preview.
-chain_initialize_dashboard <- function(app_dir, study_id, title = study_id) {
+chain_initialize_dashboard <- function(app_dir,
+                                       study_id,
+                                       title = study_id,
+                                       dictionary = NULL,
+                                       source_system = "auto") {
   if (!is.character(app_dir) || length(app_dir) != 1L ||
       is.na(app_dir) || !dir.exists(app_dir)) {
     stop("Supply one existing app_dir.", call. = FALSE)
@@ -179,6 +193,25 @@ chain_initialize_dashboard <- function(app_dir, study_id, title = study_id) {
   files <- list.files(templates, recursive = TRUE, pattern = "[.]in$")
   project <- file.path(root, study_id)
 
+  # Resolve optional dictionary before creating the folder so invalid inputs
+  # never leave a partial study directory behind.
+  resolved_dict <- NULL
+  if (!is.null(dictionary)) {
+    if (is.list(dictionary) && !is.data.frame(dictionary) &&
+        is.data.frame(dictionary$fields)) {
+      resolved_dict <- dictionary
+    } else if (requireNamespace("chainDataPrep", quietly = TRUE)) {
+      resolved_dict <- chainDataPrep::standardise_dictionary(
+        dictionary, source_system = source_system
+      )
+    } else {
+      stop(
+        "Install chainDataPrep or supply a prepared dictionary list.",
+        call. = FALSE
+      )
+    }
+  }
+
   # Claim the study folder before writing. Two simultaneous runs must never
   # overwrite the same rules or point a colleague at another study's data.
   if (!dir.create(project, showWarnings = FALSE)) {
@@ -200,6 +233,18 @@ chain_initialize_dashboard <- function(app_dir, study_id, title = study_id) {
       query_overview = NULL
     )
   )
+  if (!is.null(resolved_dict)) {
+    dict_settings <- .build_dictionary_dashboard_settings(resolved_dict)
+    settings$dashboard <- utils::modifyList(settings$dashboard, dict_settings)
+    meta_obj <- list(
+      metadata = resolved_dict$metadata,
+      forms = resolved_dict$forms,
+      fields = resolved_dict$fields,
+      choices = resolved_dict$choices,
+      diagnostics = resolved_dict$diagnostics
+    )
+    saveRDS(meta_obj, file.path(project, "dictionary_meta.rds"))
+  }
   yaml::write_yaml(settings, file.path(project, "settings.yml"))
   writeLines("/data/", file.path(project, ".gitignore"))
   writeLines(character(), file.path(project, "www", ".gitkeep"))
@@ -216,8 +261,150 @@ chain_initialize_dashboard <- function(app_dir, study_id, title = study_id) {
     }
   }
 
+  if (!is.null(resolved_dict)) {
+    extra_cards <- .dictionary_starter_cards(resolved_dict)
+    if (nrow(extra_cards) > 0L) {
+      rules_path <- file.path(project, "rules.csv")
+      base_rules <- read_study_rules_csv(rules_path)
+      extra_cards <- extra_cards[!extra_cards$card_id %in% base_rules$card_id, ]
+      if (nrow(extra_cards) > 0L) {
+        utils::write.csv(
+          rbind(base_rules, extra_cards),
+          rules_path,
+          row.names = FALSE,
+          fileEncoding = "UTF-8"
+        )
+      }
+    }
+  }
+
   chain_validate_dashboard(project)
   invisible(project)
+}
+
+#' Build dictionary-driven completeness and codebook explorer rules
+#'
+#' Adds Numeric, Categorical, Checkbox, and Completeness/Query cards only when
+#' matching non-identifier fields exist in the dictionary.
+#'
+#' @param dictionary Prepared `chain_dictionary` or list with `fields`.
+#' @return A `data.frame` of rules matching the 11-column `rules.csv` schema.
+#' @noRd
+#'
+.dictionary_starter_cards <- function(dictionary) {
+  fdt <- data.table::copy(data.table::as.data.table(dictionary$fields))
+  if (!"canonical_type" %in% names(fdt)) {
+    ft <- tolower(trimws(as.character(fdt$field_type)))
+    vt <- if ("text_validation_type" %in% names(fdt)) {
+      tolower(trimws(as.character(fdt$text_validation_type)))
+    } else {
+      rep("", nrow(fdt))
+    }
+    fdt[, canonical_type := data.table::fcase(
+      ft %in% c("radio", "dropdown", "yesno", "truefalse"), "categorical",
+      ft == "checkbox", "checkbox",
+      ft == "calc", "calculated",
+      ft == "descriptive", "display",
+      ft == "slider" | (ft == "text" & grepl("^(integer|number)", vt)),
+      "numeric",
+      default = "text"
+    )]
+  }
+  if ("identifier" %in% names(fdt)) {
+    is_phi <- tolower(trimws(as.character(fdt$identifier))) %in%
+      c("y", "yes", "true", "1")
+    fdt <- fdt[!is_phi]
+  }
+  fdt <- fdt[canonical_type != "display"]
+
+  mk <- function(section, view_id, view_title, card_id, card_title, type,
+                 dataset, fields = "", note = "") {
+    data.frame(
+      section = section, view_id = view_id, view_title = view_title,
+      card_id = card_id, card_title = card_title, type = type,
+      dataset = dataset, date_field = "", where = "", fields = fields,
+      note = note, stringsAsFactors = FALSE
+    )
+  }
+
+  cards <- list()
+  has_req <- ("required" %in% names(fdt) && any(isTRUE(fdt$required) |
+                                                  fdt$required %in% TRUE)) ||
+    ("required_field" %in% names(fdt) &&
+       any(tolower(trimws(as.character(fdt$required_field))) == "y"))
+  if (has_req) {
+    cards[[length(cards) + 1L]] <- mk(
+      "Clinical Reports|Form completeness", "clinical_completeness",
+      "Form and field completeness", "clinical_form_completeness_card",
+      "% Form Completion by Site and Form", "table",
+      "clinical_form_completeness",
+      "site_code=Site|form=Form|expected_due_n=Due|complete_n=Complete|form_complete_percent=Complete (%)",
+      "Generated from required fields in the study dictionary."
+    )
+    cards[[length(cards) + 1L]] <- mk(
+      "Clinical Queries|Query overview", "clinical_query_overview",
+      "Clinical query overview", "clinical_query_overview_card",
+      "Outstanding Clinical Queries by Site and Group", "table",
+      "clinical_query_overview",
+      "site_code=Site|query_group=Worklist|affected_records_n=Records|open_cases_n=Cases",
+      "Distinct affected records shown beside open query counts."
+    )
+  }
+
+  if (any(fdt$canonical_type == "numeric")) {
+    cards[[length(cards) + 1L]] <- mk(
+      "Visualisations|Numeric Variables", "codebook_numeric",
+      "Numeric Variables", "codebook_num_hist_plot",
+      "Numeric Variable Distribution", "codebook_num_hist",
+      "field_evaluations", "", "Dictionary-driven numeric explorer."
+    )
+    cards[[length(cards) + 1L]] <- mk(
+      "Visualisations|Numeric Variables", "codebook_numeric",
+      "Numeric Variables", "codebook_num_summary_table",
+      "Numeric Summary Table", "codebook_num_summary",
+      "field_evaluations", "", "Summary statistics by site or split."
+    )
+  }
+
+  if (any(fdt$canonical_type == "categorical")) {
+    cards[[length(cards) + 1L]] <- mk(
+      "Visualisations|Categorical Variables", "codebook_categorical",
+      "Categorical Variables", "codebook_cat_bar_plot",
+      "Categorical Variable Distribution", "codebook_cat_bar",
+      "field_evaluations", "", "Dictionary-driven categorical explorer."
+    )
+    cards[[length(cards) + 1L]] <- mk(
+      "Visualisations|Categorical Variables", "codebook_categorical",
+      "Categorical Variables", "codebook_cat_summary_table",
+      "Categorical Summary Table", "codebook_cat_summary",
+      "field_evaluations", "", "Response counts and percentages."
+    )
+  }
+
+  if (any(fdt$canonical_type == "checkbox")) {
+    cards[[length(cards) + 1L]] <- mk(
+      "Visualisations|Checkbox Variables", "codebook_checkbox",
+      "Checkbox Variables", "codebook_cb_overall_plot",
+      "Checkbox Option Prevalence", "codebook_cb_overall",
+      "field_evaluations", "", "Dictionary-driven multi-select explorer."
+    )
+    cards[[length(cards) + 1L]] <- mk(
+      "Visualisations|Checkbox Variables", "codebook_checkbox",
+      "Checkbox Variables", "codebook_cb_summary_table",
+      "Checkbox Summary Table", "codebook_cb_summary",
+      "field_evaluations", "", "Multi-select option counts and percentages."
+    )
+  }
+
+  if (!length(cards)) {
+    return(data.frame(
+      section = character(), view_id = character(), view_title = character(),
+      card_id = character(), card_title = character(), type = character(),
+      dataset = character(), date_field = character(), where = character(),
+      fields = character(), note = character(), stringsAsFactors = FALSE
+    ))
+  }
+  do.call(rbind, cards)
 }
 
 #' Check the files and table rules of a starter dashboard
@@ -342,21 +529,52 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
     }
   }
 
-  # A rule that silently ignores a condition could show the wrong cohort.
-  # Extend the study adapter before introducing more card types or filters.
+  # Validate supported dashboard card types, required fields, and supplied
+  # tables. Reject unknown card types so unimplemented cards never silently
+  # display wrong cohorts.
+  supported_types <- c(
+    "table", "total", "headline_sum", "headline_count", "enrolment_curve",
+    "maternal_curve", "weekly_table", "study_summary", "study_flow",
+    "study_characteristics", "admission_profile", "birth_weight_bands",
+    "filtered_worklist", "isolate_register", "sample_completeness_table",
+    "sample_completeness_plot", "codebook_num_hist", "codebook_num_box",
+    "codebook_num_summary", "codebook_cat_bar", "codebook_cat_split",
+    "codebook_cat_summary", "codebook_cb_overall", "codebook_cb_split",
+    "codebook_cb_combinations", "codebook_cb_summary"
+  )
+  codebook_types <- grep("^codebook_", supported_types, value = TRUE)
+
   for (i in seq_len(nrow(rules))) {
     card <- rules[i, ]
     label <- paste("Card", card$card_id)
-    if (!identical(card$type, "table") ||
-        (!is.na(card$where) && nzchar(trimws(card$where)))) {
-      stop(label, " needs a table rule with an empty where field.")
+    if (!card$type %in% supported_types) {
+      stop(label, " needs a table rule or supported card type.")
     }
-    fields <- strsplit(card$fields, "|", fixed = TRUE)[[1L]]
-    columns <- c("site_code", card$date_field, sub("=.*$", "", fields))
-    if (!length(fields) || anyNA(columns) || any(!nzchar(trimws(columns)))) {
+    if (identical(card$type, "table") &&
+        (!is.na(card$where) && nzchar(trimws(card$where))) &&
+        !grepl("^[A-Za-z0-9_]+=[^|]+(\\|[A-Za-z0-9_]+=[^|]+)*$",
+               trimws(card$where))) {
+      stop(label, " needs a table rule with a valid where setting.")
+    }
+
+    fields <- if (!is.na(card$fields) && nzchar(trimws(card$fields))) {
+      strsplit(card$fields, "|", fixed = TRUE)[[1L]]
+    } else {
+      character()
+    }
+    date_col <- if (!is.na(card$date_field) && nzchar(trimws(card$date_field))) {
+      trimws(card$date_field)
+    } else {
+      character()
+    }
+    if (identical(card$type, "table") && !length(fields)) {
+      stop(label, " needs display fields.")
+    }
+    if (identical(card$type, "table") && identical(card$card_id, "daily_enrolment") &&
+        !length(date_col)) {
       stop(label, " needs a date field and display fields.")
     }
-    if (is.null(tables)) {
+    if (is.null(tables) || card$type %in% codebook_types) {
       next
     }
 
@@ -364,13 +582,19 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
     if (!is.data.frame(rows)) {
       stop(label, " needs table ", card$dataset, ".")
     }
+    display_cols <- sub("=.*$", "", fields)
+    if (identical(card$type, "enrolment_curve") ||
+        identical(card$type, "maternal_curve")) {
+      display_cols <- setdiff(display_cols, "cumulative_n")
+    }
+    columns <- unique(c("site_code", date_col, display_cols))
     selected <- filters$field[filters$card_id == card$card_id]
     missing <- setdiff(c(columns, selected), names(rows))
     if (length(missing)) {
       stop(label, " is missing columns: ", paste(missing, collapse = ", "))
     }
-    if (!inherits(rows[[card$date_field]], "Date")) {
-      stop(label, " needs a Date column for ", card$date_field, ".")
+    if (length(date_col) && !inherits(rows[[date_col]], "Date")) {
+      stop(label, " needs a Date column for ", date_col, ".")
     }
   }
 

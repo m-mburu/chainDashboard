@@ -187,11 +187,11 @@ flat_rule_templates.Rmd:
   inflate:
     flat_file: dev/metadata/flat_rule_templates.Rmd
     vignette_name: .na
-    open_vignette: false
+    open_vignette: true
     check: false
     document: true
     overwrite: 'yes'
-    clean: 'no'
+    clean: false
     codecov: false
 flat_rule_workbook.Rmd:
   path: dev/metadata/flat_rule_workbook.Rmd
@@ -202,11 +202,11 @@ flat_rule_workbook.Rmd:
   inflate:
     flat_file: dev/metadata/flat_rule_workbook.Rmd
     vignette_name: .na
-    open_vignette: false
+    open_vignette: true
     check: false
     document: true
     overwrite: 'yes'
-    clean: 'no'
+    clean: false
     codecov: false
 flat_run_dashboard.Rmd:
   path: dev/flat_run_dashboard.Rmd
@@ -232,11 +232,11 @@ flat_study_monitoring.Rmd:
   inflate:
     flat_file: dev/study_monitoring/flat_study_monitoring.Rmd
     vignette_name: .na
-    open_vignette: false
+    open_vignette: true
     check: false
     document: true
     overwrite: 'yes'
-    clean: ask
+    clean: false
     codecov: false
 flat_study_rule_repository.Rmd:
   path: dev/repositories/flat_study_rule_repository.Rmd

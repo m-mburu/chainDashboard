@@ -72,3 +72,57 @@ test_that("worklists keep only the selected sites and display columns", {
   expect_false("private_note" %in% names(out))
   expect_gt(nrow(review$unavailable), 0L)
 })
+
+test_that("write_study_rule_draft creates valid draft files and preserves custom R", {
+  tables <- list(
+    enrolment_by_site_day = data.frame(
+      site_code = "A", date_enrol = as.Date("2026-01-05"), enrolled_n = 2L
+    )
+  )
+  dict <- list(
+    metadata = data.frame(source_system = "redcap", stringsAsFactors = FALSE),
+    forms = data.frame(
+      form_name = "enrol", form_label = "Enrolment", stringsAsFactors = FALSE
+    ),
+    fields = data.frame(
+      variable_field_name = c("bw", "sex", "phi_id"),
+      form_name = "enrol",
+      field_type = c("text", "radio", "text"),
+      canonical_type = c("numeric", "categorical", "text"),
+      field_label = c("Birth weight", "Sex", "Patient ID"),
+      validation_min = c("300", "", ""),
+      validation_max = c("6500", "", ""),
+      identifier = c("", "", "y"),
+      stringsAsFactors = FALSE
+    ),
+    choices = data.frame(
+      variable_field_name = c("sex", "sex"),
+      raw_code = c("01", "02"),
+      label = c("Female", "Male"),
+      stringsAsFactors = FALSE
+    ),
+    diagnostics = data.frame()
+  )
+  draft <- suggest_study_rules(
+    source_catalogue = tables, study_id = "demo_draft", version = "1"
+  )
+  draft$modules$decision[draft$modules$module == "enrolment"] <- "Use"
+
+  out_dir <- withr::local_tempdir()
+  dir.create(file.path(out_dir, "R"))
+  custom_file <- file.path(out_dir, "R", "custom-cards.R")
+  writeLines("# custom study logic", custom_file)
+
+  written <- write_study_rule_draft(
+    draft, out_dir, title = "Demo Study", dictionary = dict
+  )
+  expect_true(all(file.exists(c(
+    written$rules, written$filters, written$settings, written$dictionary_meta
+  ))))
+  expect_identical(readLines(custom_file), "# custom study logic")
+  cfg <- yaml::read_yaml(written$settings)
+  expect_identical(cfg$title, "Demo Study")
+  expect_identical(cfg$dashboard$default_form, "enrol")
+  expect_identical(cfg$dashboard$clinical_bounds$bw, c(300, 6500))
+  expect_false("phi_id" %in% unlist(cfg$dashboard$split_choices))
+})

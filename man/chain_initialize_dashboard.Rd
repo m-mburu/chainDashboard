@@ -4,7 +4,13 @@
 \alias{chain_initialize_dashboard}
 \title{Add a study folder to an existing ProposedShiny application}
 \usage{
-chain_initialize_dashboard(app_dir, study_id, title = study_id)
+chain_initialize_dashboard(
+  app_dir,
+  study_id,
+  title = study_id,
+  dictionary = NULL,
+  source_system = "auto"
+)
 }
 \arguments{
 \item{app_dir}{Existing ProposedShiny root containing app.R and shared/.}
@@ -13,6 +19,14 @@ chain_initialize_dashboard(app_dir, study_id, title = study_id)
 letter and use ASCII letters, digits, underscores or hyphens.}
 
 \item{title}{Single line of text displayed in the dashboard.}
+
+\item{dictionary}{Optional standardised \code{chain_dictionary}, list with
+\code{fields} and \code{choices}, or path to a dictionary file (standardised via
+\code{chainDataPrep::standardise_dictionary()} when installed).}
+
+\item{source_system}{Optional database format passed when \code{dictionary} is
+a file path or raw table (\code{"auto"}, \code{"redcap"}, \code{"openclinica"}, \code{"odk"},
+or \code{"standard_csv"}).}
 }
 \value{
 Absolute study directory, invisibly. Existing folders are refused.
@@ -23,6 +37,10 @@ application discovers the folder when CHAIN_STUDY matches the study ID.
 }
 \details{
 Writes settings.yml and filters.csv for the shared study loader.
+When \code{dictionary} is supplied, also populates \code{default_form},
+\code{form_labels}, low-cardinality \code{split_choices}, draft \code{clinical_bounds},
+matching codebook explorer and completeness cards in \code{rules.csv}, and a
+metadata-only \code{dictionary_meta.rds} file with zero participant rows.
 The optional population_table and query_overview settings are disabled
 until the study supplies admission data and a clinical overview rule.
 The starter displays dated tables without local R code. Add optional

@@ -31,6 +31,26 @@ testthat::test_that("codebook_checkbox_choices returns declared groups and multi
     fields, choices_dt = choices, form_name = "disch", checkbox_groups = groups
   )
   testthat::expect_identical(unname(vars), c("abx", "final_diag"))
+
+  # Standardised canonical_type = "checkbox" works without REDCap field_type.
+  std_cb <- data.frame(
+    form_name = "admission",
+    variable_field_name = "signs",
+    field_type = "multi-select",
+    canonical_type = "checkbox",
+    field_label = "Clinical signs",
+    stringsAsFactors = FALSE
+  )
+  std_cb_choices <- data.frame(
+    variable_field_name = c("signs", "signs"),
+    raw_code = c("01", "02"),
+    label = c("Fever", "Grunting"),
+    stringsAsFactors = FALSE
+  )
+  testthat::expect_identical(
+    unname(codebook_checkbox_choices(std_cb, std_cb_choices, "admission")),
+    "signs"
+  )
 })
 
 testthat::test_that("summarise_codebook_checkbox handles Pattern A multi-choice checkboxes", {

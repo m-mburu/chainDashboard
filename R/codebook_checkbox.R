@@ -83,10 +83,14 @@ codebook_checkbox_choices <- function(fields_dt,
     }
   }
 
-  # Auto-discover ungrouped multi-choice Pattern A checkbox fields.
-  cb_f <- sub_f[
-    field_type == "checkbox" & !(variable_field_name %in% grouped_fields)
-  ]
+  # Auto-discover ungrouped multi-choice Pattern A checkbox fields, preferring
+  # canonical_type when supplied by a standardised dictionary.
+  is_cb <- if ("canonical_type" %in% names(sub_f)) {
+    tolower(trimws(as.character(sub_f$canonical_type))) == "checkbox"
+  } else {
+    sub_f$field_type == "checkbox"
+  }
+  cb_f <- sub_f[is_cb & !(variable_field_name %in% grouped_fields)]
   if (nrow(cb_f) > 0L && is.data.frame(choices_dt) && nrow(choices_dt) > 0L &&
       "variable_field_name" %in% names(choices_dt)) {
     cdt <- data.table::as.data.table(choices_dt)

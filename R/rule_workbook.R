@@ -24,6 +24,44 @@ rule_review_sheets <- function(draft) {
     "form_name", "field", "question", "check", "evidence", "branching_logic",
     "dictionary_version", "hidden", "decision", "reason"
   ))
+  forms_src <- if (is.data.frame(draft$forms_and_visits)) {
+    draft$forms_and_visits
+  } else {
+    data.frame(
+      form_name = character(), form_label = character(),
+      purpose = character(), population = character(),
+      schedule = character(), date_role = character(), notes = character(),
+      stringsAsFactors = FALSE
+    )
+  }
+  forms_and_visits <- as_sheet(forms_src, c(
+    "form_name", "form_label", "purpose", "population",
+    "schedule", "date_role", "notes"
+  ))
+  lab_src <- if (is.data.frame(draft$lab_links)) {
+    draft$lab_links
+  } else {
+    data.frame(
+      source_field = character(), kidms_type = character(),
+      specimen_mapping = character(), confirmed_key = character(),
+      notes = character(), stringsAsFactors = FALSE
+    )
+  }
+  lab_links <- as_sheet(lab_src, c(
+    "source_field", "kidms_type", "specimen_mapping",
+    "confirmed_key", "notes"
+  ))
+  rev_src <- if (is.data.frame(draft$review)) {
+    draft$review
+  } else {
+    data.frame(
+      item = character(), change_type = character(), detail = character(),
+      decision = character(), comments = character(), stringsAsFactors = FALSE
+    )
+  }
+  review_sheet <- as_sheet(rev_src, c(
+    "item", "change_type", "detail", "decision", "comments"
+  ))
   # Include the technical catalogue in the fingerprint, never in the workbook.
   # A new binding can change a count even when the title stays the same.
   fingerprint <- digest::digest(as.data.frame(draft$templates), algo = "sha256")
@@ -35,7 +73,15 @@ rule_review_sheets <- function(draft) {
       "Keep all rows and technical fields. Do not enter participant data."
     )
   )
-  list(Start = start, Modules = modules, Reports = reports, Checks = checks)
+  list(
+    Start = start,
+    Forms_and_visits = forms_and_visits,
+    Modules = modules,
+    Reports = reports,
+    Checks = checks,
+    Lab_links = lab_links,
+    Review = review_sheet
+  )
 }
 
 #' Write a study review workbook
@@ -117,8 +163,15 @@ read_rule_workbook <- function(path, draft) {
   if (!setequal(readxl::excel_sheets(path), names(expected))) {
     stop("Check the workbook sheet names.")
   }
-  editable <- list(Start = character(), Modules = c("decision", "reason"),
-                   Reports = "title", Checks = c("decision", "reason"))
+  editable <- list(
+    Start = character(),
+    Forms_and_visits = c("purpose", "population", "schedule", "date_role", "notes"),
+    Modules = c("decision", "reason"),
+    Reports = "title",
+    Checks = c("decision", "reason"),
+    Lab_links = c("specimen_mapping", "confirmed_key", "notes"),
+    Review = c("decision", "comments")
+  )
   result <- data.table::copy(draft)
   for (sheet in names(expected)) {
     original <- expected[[sheet]]
@@ -130,6 +183,7 @@ read_rule_workbook <- function(path, draft) {
         nrow(input) != nrow(original)) {
       stop(sheet, ": restore the original columns and rows.")
     }
+    target_slot <- tolower(sheet)
     for (field in names(original)) {
       values <- input[[field]]
       values[is.na(values)] <- ""
@@ -156,8 +210,128 @@ read_rule_workbook <- function(path, draft) {
         fail_row(!nzchar(values) | grepl("[[:cntrl:]]", values),
                  "supply a title on one line.")
       }
-      result[[tolower(sheet)]][[field]] <- values
+      if (is.data.frame(result[[target_slot]])) {
+        result[[target_slot]][[field]] <- values
+      }
     }
   }
   result
+}
+
+#' Refresh a reviewed rule draft when source metadata changes
+#'
+#' Compares a previously reviewed `chain_rule_draft` against a newly suggested
+#' draft from updated metadata. Carries forward unaffected module and check
+#' decisions, adds new checks as `"Review"`, resets changed checks to `"Review"`
+#' with an explanation on the `Review` sheet, and preserves removed checks in
+#' `removed_checks`.
+#'
+#' @param previous Reviewed `chain_rule_draft` to carry forward.
+#' @param updated Newly generated `chain_rule_draft` from updated metadata.
+#' @return A refreshed `chain_rule_draft` carrying forward unaffected decisions
+#'   and recording `review` items and `removed_checks`.
+#' @export
+#'
+refresh_rule_draft <- function(previous, updated) {
+  if (!inherits(previous, "chain_rule_draft") ||
+      !inherits(updated, "chain_rule_draft")) {
+    stop("Supply two chain_rule_draft objects.", call. = FALSE)
+  }
+
+  out <- data.table::copy(updated)
+  review_rows <- list()
+
+  # Carry forward module decisions and report titles where card_id still exists.
+  m_idx <- match(out$modules$module, previous$modules$module)
+  m_hit <- !is.na(m_idx)
+  if (any(m_hit)) {
+    out$modules$decision[m_hit] <- previous$modules$decision[m_idx[m_hit]]
+    out$modules$reason[m_hit] <- previous$modules$reason[m_idx[m_hit]]
+  }
+  r_idx <- match(out$reports$card_id, previous$reports$card_id)
+  r_hit <- !is.na(r_idx)
+  if (any(r_hit)) {
+    out$reports$title[r_hit] <- previous$reports$title[r_idx[r_hit]]
+  }
+
+  prev_key <- paste(
+    previous$checks$form_name, previous$checks$field, previous$checks$check,
+    sep = "|"
+  )
+  new_key <- paste(
+    out$checks$form_name, out$checks$field, out$checks$check,
+    sep = "|"
+  )
+
+  # Match checks by stable (form_name, field, check) identity.
+  c_idx <- match(new_key, prev_key)
+  for (i in seq_len(nrow(out$checks))) {
+    j <- c_idx[[i]]
+    if (is.na(j)) {
+      review_rows[[length(review_rows) + 1L]] <- data.table::data.table(
+        item = new_key[[i]],
+        change_type = "added",
+        detail = paste0("New check proposed for ", out$checks$question[[i]]),
+        decision = "Review",
+        comments = ""
+      )
+      next
+    }
+
+    changed_attrs <- character()
+    for (col in c("question", "evidence", "branching_logic", "hidden")) {
+      if (!identical(as.character(out$checks[[col]][[i]]),
+                     as.character(previous$checks[[col]][[j]]))) {
+        changed_attrs <- c(changed_attrs, col)
+      }
+    }
+
+    if (!length(changed_attrs)) {
+      out$checks$decision[[i]] <- previous$checks$decision[[j]]
+      out$checks$reason[[i]] <- previous$checks$reason[[j]]
+    } else {
+      out$checks$decision[[i]] <- "Review"
+      out$checks$reason[[i]] <- ""
+      review_rows[[length(review_rows) + 1L]] <- data.table::data.table(
+        item = new_key[[i]],
+        change_type = "modified",
+        detail = paste0(
+          "Changed ", paste(changed_attrs, collapse = ", "),
+          " (was ", previous$checks$decision[[j]], ")"
+        ),
+        decision = "Review",
+        comments = ""
+      )
+    }
+  }
+
+  removed_idx <- which(!prev_key %in% new_key)
+  removed_checks <- if (length(removed_idx) > 0L) {
+    for (j in removed_idx) {
+      review_rows[[length(review_rows) + 1L]] <- data.table::data.table(
+        item = prev_key[[j]],
+        change_type = "removed",
+        detail = paste0(
+          "Check removed from updated dictionary (was ",
+          previous$checks$decision[[j]], ")"
+        ),
+        decision = "Review",
+        comments = ""
+      )
+    }
+    data.table::copy(previous$checks[removed_idx])
+  } else {
+    data.table::copy(previous$checks[0L])
+  }
+
+  out$review <- if (length(review_rows)) {
+    data.table::rbindlist(review_rows, use.names = TRUE)
+  } else {
+    data.table::data.table(
+      item = character(), change_type = character(), detail = character(),
+      decision = character(), comments = character()
+    )
+  }
+  out$removed_checks <- removed_checks
+  out
 }
