@@ -201,9 +201,11 @@ chain_initialize_dashboard <- function(app_dir, study_id, title = study_id) {
     "app.R", "shared/manifest-builder.R", "shared/package-backend.R",
     "shared/release-engine.R", "shared/rules-source.R",
     "shared/card-evaluator.R", "shared/table-evaluator.R",
-    "shared/flow-diagram.R", "shared/visualisations.R",
-    "shared/study-loader.R", "shared/filter-builder.R",
-    "shared/configured-release.R", "shared/ui.R", "shared/server.R"
+    "shared/card-dependencies.R", "shared/explorer-reactives.R",
+    "shared/card-reactives.R", "shared/flow-diagram.R",
+    "shared/visualisations.R", "shared/study-loader.R",
+    "shared/filter-builder.R", "shared/configured-release.R",
+    "shared/ui.R", "shared/server.R"
   )
   missing <- required[!utils::file_test("-f", file.path(root, required))]
   if (length(missing)) {
@@ -281,9 +283,10 @@ testthat::test_that("a starter checks each display field and protects edits", {
   dir.create(file.path(root, "shared"))
   modules <- c(
     "manifest-builder", "package-backend", "release-engine",
-    "rules-source", "card-evaluator", "table-evaluator", "flow-diagram",
-    "study-loader", "filter-builder", "configured-release",
-    "visualisations", "ui", "server"
+    "rules-source", "card-evaluator", "table-evaluator",
+    "card-dependencies", "explorer-reactives", "card-reactives",
+    "flow-diagram", "study-loader", "filter-builder",
+    "configured-release", "visualisations", "ui", "server"
   )
   file.create(file.path(root, "app.R"))
   file.create(file.path(root, "shared", paste0(modules, ".R")))
@@ -474,9 +477,10 @@ testthat::test_that("new cards keep existing data and reject invalid edits", {
   file.create(file.path(root, "app.R"))
   modules <- c(
     "manifest-builder", "package-backend", "release-engine",
-    "rules-source", "card-evaluator", "table-evaluator", "flow-diagram",
-    "study-loader", "filter-builder", "configured-release",
-    "visualisations", "ui", "server"
+    "rules-source", "card-evaluator", "table-evaluator",
+    "card-dependencies", "explorer-reactives", "card-reactives",
+    "flow-diagram", "study-loader", "filter-builder",
+    "configured-release", "visualisations", "ui", "server"
   )
   file.create(file.path(root, "shared", paste0(modules, ".R")))
   study <- chain_initialize_dashboard(root, "trial")

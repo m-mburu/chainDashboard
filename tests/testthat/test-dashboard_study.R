@@ -6,9 +6,10 @@ testthat::test_that("a starter checks each display field and protects edits", {
   dir.create(file.path(root, "shared"))
   modules <- c(
     "manifest-builder", "package-backend", "release-engine",
-    "rules-source", "card-evaluator", "table-evaluator", "flow-diagram",
-    "study-loader", "filter-builder", "configured-release",
-    "visualisations", "ui", "server"
+    "rules-source", "card-evaluator", "table-evaluator",
+    "card-dependencies", "explorer-reactives", "card-reactives",
+    "flow-diagram", "study-loader", "filter-builder",
+    "configured-release", "visualisations", "ui", "server"
   )
   file.create(file.path(root, "app.R"))
   file.create(file.path(root, "shared", paste0(modules, ".R")))
@@ -74,9 +75,10 @@ testthat::test_that("new cards keep existing data and reject invalid edits", {
   file.create(file.path(root, "app.R"))
   modules <- c(
     "manifest-builder", "package-backend", "release-engine",
-    "rules-source", "card-evaluator", "table-evaluator", "flow-diagram",
-    "study-loader", "filter-builder", "configured-release",
-    "visualisations", "ui", "server"
+    "rules-source", "card-evaluator", "table-evaluator",
+    "card-dependencies", "explorer-reactives", "card-reactives",
+    "flow-diagram", "study-loader", "filter-builder",
+    "configured-release", "visualisations", "ui", "server"
   )
   file.create(file.path(root, "shared", paste0(modules, ".R")))
   study <- chain_initialize_dashboard(root, "trial")

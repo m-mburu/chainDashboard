@@ -166,10 +166,14 @@ select_codebook_checkbox_rows <- function(eval_dt,
     return(dt)
   }
 
+  by_cols <- c("site_code", "record_key", "variable_field_name")
   data.table::setorder(
     dt, site_code, record_key, variable_field_name, repeat_instance
   )
-  dt[, .SD[.N], by = .(site_code, record_key, variable_field_name)]
+  out <- dt[!duplicated(dt, by = by_cols, fromLast = TRUE)]
+  data.table::setkey(out, NULL)
+  data.table::setcolorder(out, c(by_cols, setdiff(names(out), by_cols)))
+  out
 }
 
 #' Summarise a REDCap checkbox field or checkbox group overall and by split
@@ -205,7 +209,8 @@ summarise_codebook_checkbox <- function(eval_rows,
   denominator <- match.arg(denominator)
   .grp <- .uid <- .raw_clean <- item_label <- item_code <- NULL
   applicable <- answered <- all_blank <- not_applicable <- unresolved <- NULL
-  n_items <- n <- denom_n <- percent_records <- combination <- NULL
+  is_row_na <- is_row_unres <- app_n <- ans_n <- na_n <- unres_n <- NULL
+  .lbl_ord <- n_items <- n <- denom_n <- percent_records <- combination <- NULL
 
   make_empty <- function(summary_dt = NULL) {
     empty_ov <- data.table::data.table(
@@ -354,15 +359,31 @@ summarise_codebook_checkbox <- function(eval_rows,
   }
 
   # Collapse evaluations to one status row per distinct record.
+  # Precomputing state flags before grouping enables data.table C GForce sums.
+  sub[, is_row_na := evaluation_state %in% c(
+    "not_applicable", "excluded", "future"
+  )]
+  sub[, is_row_unres := evaluation_state == "unresolved"]
   rec_status <- sub[, .(
     .grp = .grp[[1L]],
-    applicable = any(is_row_app),
-    answered = any(is_row_ticked),
-    not_applicable = !any(is_row_app) &
-      any(evaluation_state %in% c("not_applicable", "excluded", "future")),
-    unresolved = !any(is_row_app) & any(evaluation_state == "unresolved")
+    app_n = sum(is_row_app),
+    ans_n = sum(is_row_ticked),
+    na_n = sum(is_row_na),
+    unres_n = sum(is_row_unres)
   ), by = .uid]
-  rec_status[, all_blank := applicable & !answered]
+  rec_status[, `:=`(
+    applicable = app_n > 0L,
+    answered = ans_n > 0L,
+    not_applicable = app_n == 0L & na_n > 0L,
+    unresolved = app_n == 0L & unres_n > 0L
+  )]
+  rec_status[, `:=`(
+    all_blank = applicable & !answered,
+    app_n = NULL,
+    ans_n = NULL,
+    na_n = NULL,
+    unres_n = NULL
+  )]
 
   item_counts <- if (nrow(expanded) > 0L) {
     expanded[, .(n_items = as.integer(.N)), by = .uid]
@@ -440,9 +461,15 @@ summarise_codebook_checkbox <- function(eval_rows,
   )
 
   # Count top multi-option combinations across answered records.
+  # Sort unique labels once with R's locale order so group concatenation
+  # matches sort(unique(item_label)) without sorting inside every record group.
+  ordered_labels <- sort(unique(expanded$item_label))
+  expanded[, .lbl_ord := match(item_label, ordered_labels)]
+  data.table::setorder(expanded, .uid, .lbl_ord)
   rec_combos <- expanded[, .(
-    combination = paste(sort(unique(item_label)), collapse = " + ")
+    combination = paste(item_label, collapse = " + ")
   ), by = .uid]
+  expanded[, .lbl_ord := NULL]
   combinations <- rec_combos[, .(n = as.integer(.N)), by = combination]
   combinations[, percent_records := if (overall_denom > 0L) {
     round(100 * n / overall_denom, 1)

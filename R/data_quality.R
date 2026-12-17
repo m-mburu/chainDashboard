@@ -101,8 +101,12 @@ select_codebook_variable_rows <- function(eval_dt,
     return(dt)
   }
 
+  by_cols <- c("site_code", "record_key")
   data.table::setorder(dt, site_code, record_key, repeat_instance)
-  dt[, .SD[.N], by = .(site_code, record_key)]
+  out <- dt[!duplicated(dt, by = by_cols, fromLast = TRUE)]
+  data.table::setkey(out, NULL)
+  data.table::setcolorder(out, c(by_cols, setdiff(names(out), by_cols)))
+  out
 }
 
 #' Summarise one dictionary-evaluated numeric variable by site or split group
@@ -229,13 +233,23 @@ attach_codebook_split_variable <- function(eval_rows,
   }
 
   target_var <- as.character(split_var)[[1L]]
+  active_sites <- unique(out$site_code)
   sp <- if (!is.null(split_form) && nzchar(split_form)) {
-    select_codebook_variable_rows(eval_dt, split_form, target_var)
+    select_codebook_variable_rows(
+      eval_dt, split_form, target_var, sites = active_sites
+    )
   } else {
-    sub_all <- data.table::as.data.table(eval_dt)[variable_field_name == target_var]
+    sub_all <- data.table::as.data.table(eval_dt)[
+      variable_field_name == target_var & site_code %in% active_sites
+    ]
     if (nrow(sub_all) > 0L) {
+      by_cols <- c("site_code", "record_key")
       data.table::setorder(sub_all, site_code, record_key, repeat_instance)
-      sub_all[, .SD[.N], by = .(site_code, record_key)]
+      sub_all <- sub_all[!duplicated(sub_all, by = by_cols, fromLast = TRUE)]
+      data.table::setcolorder(
+        sub_all, c(by_cols, setdiff(names(sub_all), by_cols))
+      )
+      sub_all
     } else {
       sub_all
     }
@@ -1240,7 +1254,8 @@ summarise_variable_completeness_matrix <- function(eval_dt,
       names(dt)
     )
     data.table::setorderv(dt, c(dedup_by, "repeat_instance"))
-    dt <- dt[, .SD[.N], by = dedup_by]
+    dt <- dt[!duplicated(dt, by = dedup_by, fromLast = TRUE)]
+    data.table::setcolorder(dt, c(dedup_by, setdiff(names(dt), dedup_by)))
   }
 
   app_states <- c(

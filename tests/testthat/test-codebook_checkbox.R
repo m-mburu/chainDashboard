@@ -110,3 +110,77 @@ testthat::test_that("summarise_codebook_checkbox handles Pattern B grouped binar
   testthat::expect_equal(res$summary[site_code == "Kilifi", answered_n], 1L)
   testthat::expect_equal(res$summary[site_code == "Kilifi", median_items], 3)
 })
+
+testthat::test_that("select_codebook_checkbox_rows preserves ties, sites, options and immutability", {
+  eval_dt <- data.table::data.table(
+    form_name = "disch",
+    variable_field_name = c(
+      "abx1", "abx1", "abx1", "abx2", "abx1", "abx1"
+    ),
+    site_code = c("Kilifi", "Kilifi", "Kilifi", "Kilifi", "CGTRH", "CGTRH"),
+    record_key = c("17", "17", "17", "17", "17", "17"),
+    repeat_instance = c(NA_integer_, 2L, 2L, 1L, 1L, 1L),
+    raw_value = c("0", "0", "1", "1", "0", "1"),
+    evaluation_state = c(
+      "optional_blank", "optional_blank", "present",
+      "present", "optional_blank", "present"
+    )
+  )
+  data.table::setkeyv(eval_dt, c("form_name", "variable_field_name"))
+  before <- data.table::copy(eval_dt)
+  groups <- list(
+    abx = list(form = "disch", label = "Abx", fields = c("abx1", "abx2"))
+  )
+
+  sel <- select_codebook_checkbox_rows(
+    eval_dt, "disch", "abx", checkbox_groups = groups
+  )
+  # Record 17 keeps both abx1 (last tied repeat=2) and abx2 in Kilifi, plus
+  # its separate CGTRH row, with by-columns first and caller eval_dt untouched.
+  testthat::expect_identical(nrow(sel), 3L)
+  testthat::expect_identical(
+    names(sel)[1:3], c("site_code", "record_key", "variable_field_name")
+  )
+  testthat::expect_identical(
+    sel[site_code == "Kilifi" & variable_field_name == "abx1", raw_value],
+    "1"
+  )
+  testthat::expect_identical(
+    sel[site_code == "Kilifi" & variable_field_name == "abx2", raw_value],
+    "1"
+  )
+  testthat::expect_identical(
+    sel[site_code == "CGTRH" & variable_field_name == "abx1", raw_value],
+    "1"
+  )
+  testthat::expect_identical(eval_dt, before)
+  testthat::expect_identical(
+    data.table::key(eval_dt), c("form_name", "variable_field_name")
+  )
+
+  # Empty selection and absent field return 0-row tables; no-answered group
+  # returns empty overall/combinations with non-empty summary denominators.
+  absent <- select_codebook_checkbox_rows(eval_dt, "disch", "missing_field")
+  testthat::expect_identical(nrow(absent), 0L)
+  no_site <- select_codebook_checkbox_rows(
+    eval_dt, "disch", "abx", sites = "Mbagathi", checkbox_groups = groups
+  )
+  testthat::expect_identical(nrow(no_site), 0L)
+
+  blank_dt <- data.table::data.table(
+    form_name = "disch",
+    variable_field_name = "abx1",
+    site_code = "Kilifi",
+    record_key = "99",
+    repeat_instance = 1L,
+    raw_value = "",
+    evaluation_state = "optional_blank"
+  )
+  blank_res <- summarise_codebook_checkbox(
+    blank_dt, target_id = "abx", checkbox_groups = groups
+  )
+  testthat::expect_identical(nrow(blank_res$overall), 0L)
+  testthat::expect_identical(nrow(blank_res$combinations), 0L)
+  testthat::expect_identical(blank_res$summary$all_blank_n, 1L)
+  testthat::expect_identical(blank_res$summary$answered_n, 0L)
+})

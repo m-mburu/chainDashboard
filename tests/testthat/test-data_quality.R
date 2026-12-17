@@ -262,6 +262,30 @@ testthat::test_that("attach_codebook_split_variable and summarise_codebook_categ
   testthat::expect_identical(cat_res$summary[split_group == "Died", answered_n], 1L)
 })
 
+testthat::test_that("select_codebook_variable_rows keeps ties, site boundaries and caller immutability", {
+  eval_dt <- data.table::data.table(
+    form_name = "enrol",
+    variable_field_name = "weight_adm",
+    site_code = c("Kilifi", "Kilifi", "Kilifi", "CGTRH", "CGTRH"),
+    record_key = c("001", "001", "001", "001", "001"),
+    repeat_instance = c(NA_integer_, 2L, 2L, 1L, 1L),
+    raw_value = c("2100", "2400", "2600", "3000", "3100"),
+    evaluation_state = rep("present", 5L)
+  )
+  data.table::setkeyv(eval_dt, c("form_name", "variable_field_name"))
+  before <- data.table::copy(eval_dt)
+
+  sel <- select_codebook_variable_rows(eval_dt, "enrol", "weight_adm")
+  testthat::expect_identical(nrow(sel), 2L)
+  testthat::expect_identical(names(sel)[1:2], c("site_code", "record_key"))
+  testthat::expect_identical(sel[site_code == "Kilifi", raw_value], "2600")
+  testthat::expect_identical(sel[site_code == "CGTRH", raw_value], "3100")
+  testthat::expect_identical(eval_dt, before)
+  testthat::expect_identical(
+    data.table::key(eval_dt), c("form_name", "variable_field_name")
+  )
+})
+
 testthat::test_that("summarise_variable_completeness_matrix excludes not_applicable from denominators", {
   eval_dt <- data.table::data.table(
     form_name = "enrol",

@@ -7,7 +7,7 @@ flat_codebook_checkbox.Rmd:
   inflate:
     flat_file: dev/quality/flat_codebook_checkbox.Rmd
     vignette_name: .na
-    open_vignette: false
+    open_vignette: true
     check: false
     document: true
     overwrite: 'yes'
@@ -37,7 +37,7 @@ flat_dashboard_study.Rmd:
   inflate:
     flat_file: dev/flat_dashboard_study.Rmd
     vignette_name: .na
-    open_vignette: false
+    open_vignette: true
     check: false
     document: true
     overwrite: 'yes'
@@ -52,11 +52,11 @@ flat_data_quality.Rmd:
   inflate:
     flat_file: dev/quality/flat_data_quality.Rmd
     vignette_name: .na
-    open_vignette: false
+    open_vignette: true
     check: false
     document: true
     overwrite: 'yes'
-    clean: ask
+    clean: false
     codecov: false
 flat_layout.Rmd:
   path: dev/layout/flat_layout.Rmd

@@ -153,9 +153,11 @@ chain_initialize_dashboard <- function(app_dir, study_id, title = study_id) {
     "app.R", "shared/manifest-builder.R", "shared/package-backend.R",
     "shared/release-engine.R", "shared/rules-source.R",
     "shared/card-evaluator.R", "shared/table-evaluator.R",
-    "shared/flow-diagram.R", "shared/visualisations.R",
-    "shared/study-loader.R", "shared/filter-builder.R",
-    "shared/configured-release.R", "shared/ui.R", "shared/server.R"
+    "shared/card-dependencies.R", "shared/explorer-reactives.R",
+    "shared/card-reactives.R", "shared/flow-diagram.R",
+    "shared/visualisations.R", "shared/study-loader.R",
+    "shared/filter-builder.R", "shared/configured-release.R",
+    "shared/ui.R", "shared/server.R"
   )
   missing <- required[!utils::file_test("-f", file.path(root, required))]
   if (length(missing)) {
