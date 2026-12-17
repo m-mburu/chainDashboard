@@ -13,13 +13,17 @@ Depends:
 Imports:
     data.table (>= 1.15.0),
     DBI,
+    digest,
     graphics,
     grDevices,
     jsonlite,
+    readxl,
     rstudioapi,
     shiny,
     stats,
     utils,
+    writexl,
+    xml2,
     yaml
 Suggests:
     bit64,

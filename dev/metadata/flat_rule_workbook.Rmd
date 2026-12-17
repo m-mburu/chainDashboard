@@ -1,0 +1,238 @@
+---
+title: "Review study rules in a workbook"
+output: html_document
+---
+
+Check choices against the original draft before returning an edited copy.
+Keep participant records and release approval outside the workbook.
+
+```{r function-rule_review_sheets}
+#' Prepare a fixed set of metadata columns for review
+#'
+#' @param draft A study rule draft.
+#' @return Named sheets without records or approval fields.
+#' @noRd
+#' @filename rule_workbook
+rule_review_sheets <- function(draft) {
+  if (!inherits(draft, "chain_rule_draft")) stop("Supply a study rule draft.")
+  as_sheet <- function(table, columns) {
+    out <- as.data.frame(table)[columns]
+    for (name in columns) {
+      values <- as.character(out[[name]])
+      values[is.na(values)] <- ""
+      out[[name]] <- values
+    }
+    out
+  }
+  modules <- as_sheet(draft$modules, c("module", "decision", "reason"))
+  reports <- as_sheet(draft$reports, c("card_id", "module", "title",
+                                      "available", "missing"))
+  checks <- as_sheet(draft$checks, c(
+    "form_name", "field", "question", "check", "evidence", "branching_logic",
+    "dictionary_version", "hidden", "decision", "reason"
+  ))
+  # Include the technical catalogue in the fingerprint, never in the workbook.
+  # A new binding can change a count even when the title stays the same.
+  fingerprint <- digest::digest(as.data.frame(draft$templates), algo = "sha256")
+  start <- data.frame(
+    study = draft$study_id, version = draft$version, catalogue = fingerprint,
+    instructions = paste(
+      "Choose Review, Use or Skip on Modules and Checks.",
+      "Give a reason for Skip. Edit titles on Reports.",
+      "Keep all rows and technical fields. Do not enter participant data."
+    )
+  )
+  list(Start = start, Modules = modules, Reports = reports, Checks = checks)
+}
+```
+
+```{r function-write_rule_workbook}
+#' Write a study review workbook
+#'
+#' @param draft A draft from [suggest_study_rules()].
+#' @param path New xlsx file in a private directory.
+#' @return The file path invisibly.
+#' @examples
+#' draft <- suggest_study_rules()
+#' path <- tempfile(fileext = ".xlsx")
+#' write_rule_workbook(draft, path)
+#' review <- read_rule_workbook(path, draft)
+#' unlink(path)
+#' @export
+#' @filename rule_workbook
+write_rule_workbook <- function(draft, path) {
+  if (!is.character(path) || length(path) != 1L || is.na(path) ||
+      !grepl("[.]xlsx$", path, ignore.case = TRUE) ||
+      !dir.exists(dirname(path))) {
+    stop("Supply a new xlsx file in an existing directory.")
+  }
+  if (file.exists(path)) stop("The workbook already exists.")
+  sheets <- rule_review_sheets(draft)
+  stage <- tempfile(tmpdir = dirname(path), fileext = ".xlsx")
+  on.exit(unlink(stage))
+  writexl::write_xlsx(sheets, stage)
+  if (!file.copy(stage, path, overwrite = FALSE)) {
+    stop("Could not create the review workbook.")
+  }
+  invisible(path)
+}
+```
+
+```{r function-check_review_cells}
+#' Reject calculated cells before reading cached spreadsheet values
+#'
+#' @param path Existing workbook path.
+#' @return Invisible NULL for a workbook without formulas.
+#' @noRd
+#' @filename rule_workbook
+check_review_cells <- function(path) {
+  entries <- utils::unzip(path, list = TRUE)
+  files <- entries$Name
+  if (anyDuplicated(files) || sum(entries$Length) > 50000000 ||
+      any(grepl("vbaProject|externalLinks", files, ignore.case = TRUE))) {
+    stop("Supply a plain review workbook under 50 MB uncompressed.")
+  }
+  sheets <- grep("^xl/worksheets/[^/]+[.]xml$", files, value = TRUE)
+  for (file in sheets) {
+    connection <- unz(path, file, open = "rb")
+    bytes <- tryCatch(
+      readBin(connection, "raw", n = entries$Length[match(file, files)]),
+      finally = close(connection)
+    )
+    document <- xml2::read_xml(bytes, options = "NONET")
+    if (length(xml2::xml_find_all(document, "//*[local-name()='f']"))) {
+      stop("Remove spreadsheet formulas before importing the review.")
+    }
+  }
+  invisible(NULL)
+}
+```
+
+```{r function-read_rule_workbook}
+#' Import review decisions against the original draft
+#'
+#' @param path Completed workbook from [write_rule_workbook()].
+#' @param draft Original study draft. Keep the same revision during review.
+#' @return A new draft. The original draft and live study remain unchanged.
+#' @details Only module and check decisions, reasons and report titles are
+#'   editable. The import never grants approval or runs a processing job.
+#' @examples
+#' draft <- suggest_study_rules()
+#' path <- tempfile(fileext = ".xlsx")
+#' write_rule_workbook(draft, path)
+#' read_rule_workbook(path, draft)$modules
+#' unlink(path)
+#' @export
+#' @filename rule_workbook
+read_rule_workbook <- function(path, draft) {
+  expected <- rule_review_sheets(draft)
+  check_review_cells(path)
+  if (!setequal(readxl::excel_sheets(path), names(expected))) {
+    stop("Check the workbook sheet names.")
+  }
+  editable <- list(Start = character(), Modules = c("decision", "reason"),
+                   Reports = "title", Checks = c("decision", "reason"))
+  result <- data.table::copy(draft)
+  for (sheet in names(expected)) {
+    original <- expected[[sheet]]
+    input <- readxl::read_xlsx(
+      path, sheet = sheet, col_types = "text", trim_ws = FALSE,
+      .name_repair = "minimal"
+    )
+    if (!identical(names(input), names(original)) ||
+        nrow(input) != nrow(original)) {
+      stop(sheet, ": restore the original columns and rows.")
+    }
+    for (field in names(original)) {
+      values <- input[[field]]
+      values[is.na(values)] <- ""
+      fail_row <- function(bad, action) {
+        if (any(bad)) {
+          stop(sheet, " row ", which(bad)[1L] + 1L, " (", field, "): ", action)
+        }
+      }
+      if (!field %in% editable[[sheet]]) {
+        fail_row(values != original[[field]], "restore the original value.")
+        next
+      }
+      values <- trimws(values)
+      fail_row(grepl("^[=+@-]", values), "use plain text.")
+      if (field == "decision") {
+        fail_row(!values %in% c("Use", "Skip", "Review"),
+                 "choose Use, Skip or Review.")
+      }
+      if (field == "reason") {
+        fail_row(input$decision == "Skip" & !nzchar(values),
+                 "give a reason for skipping this item.")
+      }
+      if (field == "title") {
+        fail_row(!nzchar(values) | grepl("[[:cntrl:]]", values),
+                 "supply a title on one line.")
+      }
+      result[[tolower(sheet)]][[field]] <- values
+    }
+  }
+  result
+}
+```
+
+```{r tests-rule_workbook}
+test_that("a workbook preserves codes and imports only review decisions", {
+  checks <- data.frame(
+    form_name = "entry", field = "answer", check = "allowed_codes",
+    evidence = "01", branching_logic = "", dictionary_version = "v1"
+  )
+  draft <- suggest_study_rules(checks = checks)
+  file <- tempfile(fileext = ".xlsx")
+  on.exit(unlink(file))
+  write_rule_workbook(draft, file)
+  expect_error(write_rule_workbook(draft, file), "exists")
+  result <- read_rule_workbook(file, draft)
+  expect_identical(result$checks$evidence, "01")
+  sheets <- rule_review_sheets(draft)
+  sheets$Modules$decision[1] <- "Use"
+  sheets$Reports$title[1] <- "Daily admissions"
+  sheets$Checks$decision[1] <- "Skip"
+  sheets$Checks$reason[1] <- "Optional"
+  writexl::write_xlsx(sheets, file)
+  result <- read_rule_workbook(file, draft)
+  expect_identical(result$modules$decision[1], "Use")
+  expect_identical(result$reports$title[1], "Daily admissions")
+  expect_identical(draft$modules$decision[1], "Review")
+  expect_equal(read_rule_workbook(file, result), result)
+  sheets$Checks$evidence[1] <- "1"
+  writexl::write_xlsx(sheets, file)
+  expect_error(read_rule_workbook(file, draft), "Checks")
+})
+
+test_that("a different version or a formula cannot enter a review", {
+  draft <- suggest_study_rules()
+  file <- tempfile(fileext = ".xlsx")
+  on.exit(unlink(file))
+  write_rule_workbook(draft, file)
+  expect_equal(read_rule_workbook(file, draft), draft)
+  other <- suggest_study_rules(version = "2")
+  expect_error(read_rule_workbook(file, other), "Start")
+  sheets <- rule_review_sheets(draft)
+  sheets$Modules$decision[1] <- "Approved"
+  writexl::write_xlsx(sheets, file)
+  expect_error(read_rule_workbook(file, draft), "Modules")
+  sheets$Modules$decision <- writexl::xl_formula(rep("=1+1", nrow(sheets$Modules)))
+  writexl::write_xlsx(sheets, file)
+  expect_error(read_rule_workbook(file, draft), "formula")
+})
+
+test_that("a skipped module needs a reason and duplicate IDs fail", {
+  draft <- suggest_study_rules()
+  file <- tempfile(fileext = ".xlsx")
+  on.exit(unlink(file))
+  sheets <- rule_review_sheets(draft)
+  sheets$Modules$decision[1] <- "Skip"
+  writexl::write_xlsx(sheets, file)
+  expect_error(read_rule_workbook(file, draft), "give a reason")
+  sheets$Modules$reason[1] <- "Outside the protocol"
+  sheets$Reports$card_id[2] <- sheets$Reports$card_id[1]
+  writexl::write_xlsx(sheets, file)
+  expect_error(read_rule_workbook(file, draft), "Reports row 3")
+})
+```

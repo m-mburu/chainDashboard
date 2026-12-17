@@ -178,6 +178,36 @@ flat_rule_repository.Rmd:
     overwrite: 'yes'
     clean: 'no'
     codecov: false
+flat_rule_templates.Rmd:
+  path: dev/metadata/flat_rule_templates.Rmd
+  state: active
+  R: R/rule_templates.R
+  tests: tests/testthat/test-rule_templates.R
+  vignettes: []
+  inflate:
+    flat_file: dev/metadata/flat_rule_templates.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
+flat_rule_workbook.Rmd:
+  path: dev/metadata/flat_rule_workbook.Rmd
+  state: active
+  R: R/rule_workbook.R
+  tests: tests/testthat/test-rule_workbook.R
+  vignettes: []
+  inflate:
+    flat_file: dev/metadata/flat_rule_workbook.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: 'no'
+    codecov: false
 flat_run_dashboard.Rmd:
   path: dev/flat_run_dashboard.Rmd
   state: active
