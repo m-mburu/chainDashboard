@@ -803,6 +803,118 @@ stop_quality_error <- function(message) {
   stop(errorCondition(message, class = "chain_data_quality_error"))
 }
 
+#' Summarise canonical-type clinical baseline characteristics across sites
+#'
+#' Filters a prepared `clinical_baseline_summary` table to authorised sites,
+#' pivots site columns cleanly into a readable Table 1, and adds a pooled
+#' `"Overall"` column for categorical and checkbox rows recomputed from summed
+#' counts (`sum(count_n) / sum(denominator_n)`) when two or more sites are
+#' shown. Numeric rows show per-site medians/IQRs (or pooled plausible count)
+#' without averaging site medians, and unavailable sources stay unchanged.
+#'
+#' @param baseline_summary Prepared `clinical_baseline_summary` data frame with
+#'   `site_code`, `variable_field_name`, `characteristic`, `canonical_type`,
+#'   `level`, `denominator_n`, `count_n`, and `summary_text`.
+#' @param sites Optional character vector of authorised site codes.
+#' @return A `data.table` with `characteristic`, `canonical_type`, `level`, one
+#'   column per authorised site, and an `Overall` column when 2+ sites are
+#'   selected, or the original unavailable marker table unchanged.
+#' @export
+#'
+summarise_clinical_baseline_sites <- function(baseline_summary, sites = NULL) {
+  site_code <- variable_field_name <- characteristic <- canonical_type <- NULL
+  level <- denominator_n <- count_n <- summary_text <- .row_ord <- NULL
+  Overall <- tot_cnt <- tot_den <- NULL
+
+  dt <- data.table::copy(data.table::as.data.table(baseline_summary))
+  if (nrow(dt) > 0L && "status" %in% names(dt) &&
+      all(as.character(dt$status) == "unavailable")) {
+    return(dt)
+  }
+
+  needed <- c(
+    "site_code", "variable_field_name", "characteristic", "canonical_type",
+    "level", "denominator_n", "count_n", "summary_text"
+  )
+  missing_cols <- setdiff(needed, names(dt))
+  if (length(missing_cols) > 0L) {
+    stop_quality_error(paste(
+      "baseline_summary is missing columns:",
+      paste(missing_cols, collapse = ", ")
+    ))
+  }
+
+  dt <- dt[
+    !is.na(site_code) & nzchar(trimws(as.character(site_code))) &
+      site_code != "Total"
+  ]
+  if (!is.null(sites)) {
+    dt <- dt[site_code %in% as.character(sites)]
+  }
+  if (nrow(dt) == 0L) {
+    return(data.table::data.table(
+      characteristic = character(),
+      canonical_type = character(),
+      level = character()
+    ))
+  }
+
+  # Preserve first-seen characteristic and level order across sites.
+  order_key <- unique(dt[, .(variable_field_name, characteristic,
+                             canonical_type, level)])
+  order_key[, .row_ord := seq_len(.N)]
+
+  wide <- data.table::dcast(
+    dt,
+    variable_field_name + characteristic + canonical_type + level ~ site_code,
+    value.var = "summary_text",
+    fill = "-"
+  )
+  site_cols <- sort(unique(as.character(dt$site_code)))
+
+  if (length(site_cols) > 1L) {
+    overall_dt <- dt[, .(
+      tot_cnt = if (all(is.na(count_n))) {
+        NA_integer_
+      } else {
+        as.integer(sum(count_n, na.rm = TRUE))
+      },
+      tot_den = as.integer(sum(denominator_n, na.rm = TRUE))
+    ), by = .(variable_field_name, characteristic, canonical_type, level)]
+    overall_dt[, Overall := ifelse(
+      canonical_type == "numeric",
+      paste0("n=", tot_den, " plausible"),
+      ifelse(
+        tot_den > 0L,
+        paste0(tot_cnt, " (", round(100 * tot_cnt / tot_den, 1), "%)"),
+        "0 (NA)"
+      )
+    )]
+    wide <- merge(
+      wide,
+      overall_dt[, .(variable_field_name, characteristic, canonical_type,
+                     level, Overall)],
+      by = c("variable_field_name", "characteristic", "canonical_type", "level"),
+      all.x = TRUE, sort = FALSE
+    )
+  }
+
+  wide <- merge(
+    wide, order_key,
+    by = c("variable_field_name", "characteristic", "canonical_type", "level"),
+    all.x = TRUE, sort = FALSE
+  )
+  data.table::setorder(wide, .row_ord)
+  wide[, c("variable_field_name", ".row_ord") := NULL]
+
+  out_cols <- c(
+    "characteristic", "canonical_type", "level", site_cols,
+    if (length(site_cols) > 1L) "Overall" else character()
+  )
+  data.table::setcolorder(wide, out_cols)
+  wide
+}
+
 # Fusen needs the @export text here to keep this internal help page.
 #' Compare expected and observed form instances
 #'
@@ -920,6 +1032,350 @@ summarise_completeness <- function(expected, observed) {
     ),
     by = group_columns
   ]
+}
+
+#' Summarise follow-up completion across selected sites with pooled denominators
+#'
+#' Filters a prepared `followup_summary` table to authorised sites, removes any
+#' stored `"Total"` row, and adds one pooled `"Total"` row per `visit_name`
+#' when two or more sites are shown. Pooled `completion_pct` is always
+#' recomputed from summed `completed_n / due_n`, never averaged across sites,
+#' and unavailable sources are returned unchanged.
+#'
+#' @param followup_summary Prepared `followup_summary` data frame with
+#'   `site_code`, `visit_name`, `enrolled_n`, `excluded_death_n`,
+#'   `excluded_site_n`, `eligible_n`, `due_n`, `completed_n`, `in_window_n`,
+#'   `not_yet_due_n`, and `overdue_n`.
+#' @param sites Optional character vector of authorised site codes.
+#' @return A `data.table` ordered by `visit_name` and `site_code` (with
+#'   `Total` last per `visit_name` when 2+ sites are selected), or the
+#'   original unavailable marker table unchanged.
+#' @export
+#'
+summarise_followup_sites <- function(followup_summary, sites = NULL) {
+  site_code <- visit_name <- enrolled_n <- excluded_death_n <- NULL
+  excluded_site_n <- eligible_n <- due_n <- completed_n <- NULL
+  in_window_n <- not_yet_due_n <- overdue_n <- completion_pct <- NULL
+  status <- n_sites <- .is_total <- NULL
+
+  dt <- data.table::copy(data.table::as.data.table(followup_summary))
+  if (nrow(dt) > 0L && "status" %in% names(dt) &&
+      all(as.character(dt$status) == "unavailable")) {
+    return(dt)
+  }
+
+  needed <- c(
+    "site_code", "visit_name", "enrolled_n", "excluded_death_n",
+    "excluded_site_n", "eligible_n", "due_n", "completed_n",
+    "in_window_n", "not_yet_due_n", "overdue_n"
+  )
+  missing_cols <- setdiff(needed, names(dt))
+  if (length(missing_cols) > 0L) {
+    stop_quality_error(paste(
+      "followup_summary is missing columns:",
+      paste(missing_cols, collapse = ", ")
+    ))
+  }
+
+  dt <- dt[
+    !is.na(site_code) & nzchar(trimws(as.character(site_code))) &
+      site_code != "Total"
+  ]
+  if (!is.null(sites)) {
+    dt <- dt[site_code %in% as.character(sites)]
+  }
+  if (nrow(dt) == 0L) {
+    return(data.table::data.table(
+      site_code = character(), visit_name = character(),
+      enrolled_n = integer(), excluded_death_n = integer(),
+      excluded_site_n = integer(), eligible_n = integer(),
+      due_n = integer(), completed_n = integer(),
+      in_window_n = integer(), not_yet_due_n = integer(),
+      overdue_n = integer(), completion_pct = numeric(), status = character()
+    ))
+  }
+
+  if (!"status" %in% names(dt)) {
+    dt[, status := "available"]
+  }
+
+  grp_counts <- dt[, .(n_sites = data.table::uniqueN(site_code)),
+    by = visit_name
+  ]
+  multi_visits <- grp_counts[n_sites > 1L, visit_name]
+  if (length(multi_visits) > 0L) {
+    totals <- dt[
+      visit_name %in% multi_visits,
+      .(
+        site_code = "Total",
+        enrolled_n = as.integer(sum(enrolled_n, na.rm = TRUE)),
+        excluded_death_n = as.integer(sum(excluded_death_n, na.rm = TRUE)),
+        excluded_site_n = as.integer(sum(excluded_site_n, na.rm = TRUE)),
+        eligible_n = as.integer(sum(eligible_n, na.rm = TRUE)),
+        due_n = as.integer(sum(due_n, na.rm = TRUE)),
+        completed_n = as.integer(sum(completed_n, na.rm = TRUE)),
+        in_window_n = as.integer(sum(in_window_n, na.rm = TRUE)),
+        not_yet_due_n = as.integer(sum(not_yet_due_n, na.rm = TRUE)),
+        overdue_n = as.integer(sum(overdue_n, na.rm = TRUE)),
+        status = if (all(status == "available")) "available" else "partial"
+      ),
+      by = visit_name
+    ]
+    dt <- data.table::rbindlist(list(dt, totals), use.names = TRUE, fill = TRUE)
+  }
+
+  dt[, completion_pct := ifelse(
+    due_n > 0L, round(100 * completed_n / due_n, 1), NA_real_
+  )]
+  dt[, .is_total := site_code == "Total"]
+  data.table::setorder(dt, visit_name, .is_total, site_code)
+  dt[, .is_total := NULL]
+  data.table::setcolorder(dt, c(
+    "site_code", "visit_name", "enrolled_n", "excluded_death_n",
+    "excluded_site_n", "eligible_n", "due_n", "completed_n",
+    "in_window_n", "not_yet_due_n", "overdue_n", "completion_pct", "status"
+  ))
+  dt
+}
+
+#' Summarise form completeness across selected sites with pooled denominators
+#'
+#' Filters a prepared `clinical_form_completeness` table to authorised sites
+#' and adds one pooled `Total` row per form when two or more sites are shown.
+#' Pooled completion percentages are always recomputed from summed counts,
+#' never averaged across sites, and unavailable sources keep `NA` percentages.
+#'
+#' @param form_completeness Prepared `clinical_form_completeness` data frame
+#'   with `site_code`, `form`, `form_name`, `expected_due_n`, `complete_n`,
+#'   `unverified_n`, `incomplete_n`, `not_started_n`, `future_n`,
+#'   `excluded_n`, `unresolved_n`, `form_complete_percent`, and
+#'   `source_status`.
+#' @param sites Optional character vector of authorised site codes. When
+#'   `NULL`, retains all non-`Total` sites present.
+#' @return A `data.table` ordered by `form_name` and `site_code` (with `Total`
+#'   last per form when 2+ sites are selected).
+#' @export
+#'
+summarise_form_completeness_sites <- function(form_completeness,
+                                              sites = NULL) {
+  site_code <- form <- form_name <- cohort <- source_status <- NULL
+  expected_due_n <- complete_n <- unverified_n <- incomplete_n <- NULL
+  not_started_n <- future_n <- excluded_n <- unresolved_n <- NULL
+  form_complete_percent <- .is_total <- n_sites <- NULL
+
+  needed <- c(
+    "site_code", "form", "form_name", "expected_due_n", "complete_n",
+    "unverified_n", "incomplete_n", "not_started_n", "future_n",
+    "excluded_n", "unresolved_n", "form_complete_percent", "source_status"
+  )
+  dt <- data.table::copy(data.table::as.data.table(form_completeness))
+  missing_cols <- setdiff(needed, names(dt))
+  if (length(missing_cols) > 0L) {
+    stop_quality_error(paste(
+      "form_completeness is missing columns:",
+      paste(missing_cols, collapse = ", ")
+    ))
+  }
+  if (!"cohort" %in% names(dt)) {
+    dt[, cohort := "neonatal"]
+  }
+
+  dt <- dt[
+    !is.na(site_code) & nzchar(trimws(as.character(site_code))) &
+      site_code != "Total"
+  ]
+  if (!is.null(sites)) {
+    dt <- dt[site_code %in% as.character(sites)]
+  }
+  if (nrow(dt) == 0L) {
+    return(dt)
+  }
+
+  # Add one pooled Total row per form when 2+ sites contribute rows for it.
+  site_counts <- dt[, .(n_sites = data.table::uniqueN(site_code)),
+    by = .(form_name, form, cohort)
+  ]
+  multi_forms <- site_counts[n_sites > 1L]
+  if (nrow(multi_forms) > 0L) {
+    totals <- dt[
+      form_name %in% multi_forms$form_name,
+      .(
+        site_code = "Total",
+        expected_due_n = if (all(is.na(expected_due_n))) {
+          NA_integer_
+        } else {
+          as.integer(sum(expected_due_n, na.rm = TRUE))
+        },
+        complete_n = if (all(is.na(complete_n))) {
+          NA_integer_
+        } else {
+          as.integer(sum(complete_n, na.rm = TRUE))
+        },
+        unverified_n = if (all(is.na(unverified_n))) {
+          NA_integer_
+        } else {
+          as.integer(sum(unverified_n, na.rm = TRUE))
+        },
+        incomplete_n = if (all(is.na(incomplete_n))) {
+          NA_integer_
+        } else {
+          as.integer(sum(incomplete_n, na.rm = TRUE))
+        },
+        not_started_n = if (all(is.na(not_started_n))) {
+          NA_integer_
+        } else {
+          as.integer(sum(not_started_n, na.rm = TRUE))
+        },
+        future_n = if (all(is.na(future_n))) {
+          NA_integer_
+        } else {
+          as.integer(sum(future_n, na.rm = TRUE))
+        },
+        excluded_n = if (all(is.na(excluded_n))) {
+          NA_integer_
+        } else {
+          as.integer(sum(excluded_n, na.rm = TRUE))
+        },
+        unresolved_n = if (all(is.na(unresolved_n))) {
+          NA_integer_
+        } else {
+          as.integer(sum(unresolved_n, na.rm = TRUE))
+        },
+        source_status = if (all(source_status == "available")) {
+          "available"
+        } else {
+          "partial_availability"
+        }
+      ),
+      by = .(form, form_name, cohort)
+    ]
+    totals[
+      ,
+      form_complete_percent := ifelse(
+        source_status == "available" &
+          !is.na(expected_due_n) & expected_due_n > 0L,
+        round(100 * complete_n / expected_due_n, 1),
+        NA_real_
+      )
+    ]
+    dt <- data.table::rbindlist(list(dt, totals), use.names = TRUE, fill = TRUE)
+  }
+
+  dt[, .is_total := site_code == "Total"]
+  data.table::setorder(dt, form_name, .is_total, site_code)
+  dt[, .is_total := NULL]
+  data.table::setcolorder(dt, c(
+    "site_code", "form", "form_name", "cohort", "expected_due_n",
+    "complete_n", "unverified_n", "incomplete_n", "not_started_n",
+    "future_n", "excluded_n", "unresolved_n", "form_complete_percent",
+    "source_status"
+  ))
+  dt
+}
+
+#' Summarise KIDMS specimen receipt totals across selected sites
+#'
+#' Filters a prepared `lab_total_samples_by_site` table to authorised sites,
+#' computes explicit registered and rejected percentages, and adds one pooled
+#' `Total` row per `(specimen_type, time_point)` when two or more sites are
+#' selected. Pooled rates are always recomputed from summed counts, never
+#' averaged across sites.
+#'
+#' @param specimen_totals Prepared `lab_total_samples_by_site` data frame with
+#'   `site_code`, `specimen_type`, `time_point`, `total_specimens_n`,
+#'   `registered_n`, and `rejected_n`.
+#' @param sites Optional character vector of authorised site codes.
+#' @return A `data.table` ordered by `specimen_type`, `time_point`, and
+#'   `site_code` (with `Total` last when 2+ sites are selected), or the
+#'   original unavailable marker table unchanged when the KIDMS feed was not
+#'   captured.
+#' @export
+#'
+summarise_lab_activity_sites <- function(specimen_totals, sites = NULL) {
+  site_code <- specimen_type <- time_point <- total_specimens_n <- NULL
+  registered_n <- rejected_n <- registered_pct <- rejected_pct <- NULL
+  n_sites <- .is_total <- NULL
+
+  dt <- data.table::copy(data.table::as.data.table(specimen_totals))
+  if (nrow(dt) > 0L && "status" %in% names(dt) &&
+      all(as.character(dt$status) == "unavailable")) {
+    return(dt)
+  }
+
+  needed <- c(
+    "site_code", "specimen_type", "time_point",
+    "total_specimens_n", "registered_n", "rejected_n"
+  )
+  missing_cols <- setdiff(needed, names(dt))
+  if (length(missing_cols) > 0L) {
+    stop_quality_error(paste(
+      "specimen_totals is missing columns:",
+      paste(missing_cols, collapse = ", ")
+    ))
+  }
+
+  dt <- dt[
+    !is.na(site_code) & nzchar(trimws(as.character(site_code))) &
+      site_code != "Total"
+  ]
+  if (!is.null(sites)) {
+    dt <- dt[site_code %in% as.character(sites)]
+  }
+  if (nrow(dt) == 0L) {
+    return(data.table::data.table(
+      site_code = character(),
+      specimen_type = character(),
+      time_point = character(),
+      total_specimens_n = integer(),
+      registered_n = integer(),
+      rejected_n = integer(),
+      registered_pct = numeric(),
+      rejected_pct = numeric()
+    ))
+  }
+
+  # Add one pooled Total row per (specimen_type, time_point) when 2+ sites
+  # contribute rows.
+  grp_counts <- dt[, .(n_sites = data.table::uniqueN(site_code)),
+    by = .(specimen_type, time_point)
+  ]
+  multi <- grp_counts[n_sites > 1L]
+  if (nrow(multi) > 0L) {
+    multi_keys <- paste(multi$specimen_type, multi$time_point, sep = "\r")
+    totals <- dt[
+      paste(specimen_type, time_point, sep = "\r") %in% multi_keys,
+      .(
+        site_code = "Total",
+        total_specimens_n = as.integer(sum(total_specimens_n, na.rm = TRUE)),
+        registered_n = as.integer(sum(registered_n, na.rm = TRUE)),
+        rejected_n = as.integer(sum(rejected_n, na.rm = TRUE))
+      ),
+      by = .(specimen_type, time_point)
+    ]
+    dt <- data.table::rbindlist(list(dt, totals), use.names = TRUE, fill = TRUE)
+  }
+
+  dt[, `:=`(
+    registered_pct = ifelse(
+      total_specimens_n > 0L,
+      round(100 * registered_n / total_specimens_n, 1),
+      NA_real_
+    ),
+    rejected_pct = ifelse(
+      total_specimens_n > 0L,
+      round(100 * rejected_n / total_specimens_n, 1),
+      NA_real_
+    )
+  )]
+  dt[, .is_total := site_code == "Total"]
+  data.table::setorder(dt, specimen_type, time_point, .is_total, site_code)
+  dt[, .is_total := NULL]
+  data.table::setcolorder(dt, c(
+    "site_code", "specimen_type", "time_point",
+    "total_specimens_n", "registered_n", "rejected_n",
+    "registered_pct", "rejected_pct"
+  ))
+  dt
 }
 
 #' Summarise open query cases and distinct affected records by site and worklist
@@ -1226,6 +1682,243 @@ summarise_ast_wide <- function(ast_summary) {
   )]
   data.table::setorder(wide, site_code, drug)
   wide
+}
+
+#' Summarise clinical-to-KIDMS sample completeness across selected sites
+#'
+#' Filters a prepared `lab_sample_completeness_summary` table to authorised
+#' sites and adds one pooled `Total` row per `sample_type` when two or more
+#' sites are selected. Pooled collection and receipt percentages are always
+#' recomputed from summed counts, never averaged across sites, and partial or
+#' unavailable KIDMS receipt sources keep `NA` receipt percentages.
+#'
+#' @param completeness_summary Prepared `lab_sample_completeness_summary` data
+#'   frame with `site_code`, `sample_type`, `eligible_n`, `collected_n`,
+#'   `received_n`, `collected_no_receipt_n`, `ambiguous_receipt_n`,
+#'   `due_missing_n`, `exceptions_n`, `not_yet_due_n`, and `source_status`.
+#' @param sites Optional character vector of authorised site codes.
+#' @return A `data.table` ordered by `sample_type` and `site_code` (with
+#'   `Total` last per `sample_type` when 2+ sites are selected).
+#' @export
+#'
+summarise_sample_reconciliation_sites <- function(completeness_summary,
+                                                  sites = NULL) {
+  site_code <- sample_type <- eligible_n <- collected_n <- NULL
+  collected_pct <- received_n <- received_pct <- NULL
+  collected_no_receipt_n <- ambiguous_receipt_n <- due_missing_n <- NULL
+  exceptions_n <- not_yet_due_n <- source_status <- n_sites <- .is_total <- NULL
+
+  dt <- data.table::copy(data.table::as.data.table(completeness_summary))
+  if (nrow(dt) > 0L && "status" %in% names(dt) &&
+      all(as.character(dt$status) == "unavailable")) {
+    return(dt)
+  }
+
+  needed <- c(
+    "site_code", "sample_type", "eligible_n", "collected_n",
+    "received_n", "collected_no_receipt_n", "ambiguous_receipt_n",
+    "due_missing_n", "exceptions_n", "not_yet_due_n", "source_status"
+  )
+  missing_cols <- setdiff(needed, names(dt))
+  if (length(missing_cols) > 0L) {
+    stop_quality_error(paste(
+      "completeness_summary is missing columns:",
+      paste(missing_cols, collapse = ", ")
+    ))
+  }
+
+  dt <- dt[
+    !is.na(site_code) & nzchar(trimws(as.character(site_code))) &
+      site_code != "Total"
+  ]
+  if (!is.null(sites)) {
+    dt <- dt[site_code %in% as.character(sites)]
+  }
+  if (nrow(dt) == 0L) {
+    return(data.table::data.table(
+      site_code = character(),
+      sample_type = character(),
+      eligible_n = integer(),
+      collected_n = integer(),
+      collected_pct = numeric(),
+      received_n = integer(),
+      received_pct = numeric(),
+      collected_no_receipt_n = integer(),
+      ambiguous_receipt_n = integer(),
+      due_missing_n = integer(),
+      exceptions_n = integer(),
+      not_yet_due_n = integer(),
+      source_status = character()
+    ))
+  }
+
+  # Add one pooled Total row per sample_type when 2+ sites contribute rows.
+  grp_counts <- dt[, .(n_sites = data.table::uniqueN(site_code)),
+    by = sample_type
+  ]
+  multi_types <- grp_counts[n_sites > 1L, sample_type]
+  if (length(multi_types) > 0L) {
+    totals <- dt[
+      sample_type %in% multi_types,
+      .(
+        site_code = "Total",
+        eligible_n = as.integer(sum(eligible_n, na.rm = TRUE)),
+        collected_n = as.integer(sum(collected_n, na.rm = TRUE)),
+        received_n = if (all(source_status == "available")) {
+          as.integer(sum(received_n, na.rm = TRUE))
+        } else {
+          NA_integer_
+        },
+        collected_no_receipt_n = if (all(source_status == "available")) {
+          as.integer(sum(collected_no_receipt_n, na.rm = TRUE))
+        } else {
+          NA_integer_
+        },
+        ambiguous_receipt_n = if (all(source_status == "available")) {
+          as.integer(sum(ambiguous_receipt_n, na.rm = TRUE))
+        } else {
+          NA_integer_
+        },
+        due_missing_n = as.integer(sum(due_missing_n, na.rm = TRUE)),
+        exceptions_n = as.integer(sum(exceptions_n, na.rm = TRUE)),
+        not_yet_due_n = as.integer(sum(not_yet_due_n, na.rm = TRUE)),
+        source_status = if (all(source_status == "available")) {
+          "available"
+        } else {
+          "partial"
+        }
+      ),
+      by = sample_type
+    ]
+    dt <- data.table::rbindlist(list(dt, totals), use.names = TRUE, fill = TRUE)
+  }
+
+  dt[, `:=`(
+    collected_pct = ifelse(
+      !is.na(eligible_n) & eligible_n > 0L,
+      round(100 * collected_n / eligible_n, 1),
+      NA_real_
+    ),
+    received_pct = ifelse(
+      source_status == "available" & !is.na(eligible_n) & eligible_n > 0L,
+      round(100 * received_n / eligible_n, 1),
+      NA_real_
+    )
+  )]
+  dt[, .is_total := site_code == "Total"]
+  data.table::setorder(dt, sample_type, .is_total, site_code)
+  dt[, .is_total := NULL]
+  data.table::setcolorder(dt, c(
+    "site_code", "sample_type", "eligible_n", "collected_n", "collected_pct",
+    "received_n", "received_pct", "collected_no_receipt_n",
+    "ambiguous_receipt_n", "due_missing_n", "exceptions_n", "not_yet_due_n",
+    "source_status"
+  ))
+  dt
+}
+
+#' Summarise screening flow partitions across selected sites with pooled rates
+#'
+#' Filters a prepared `screening_flow` table to authorised sites, removes any
+#' stored `"Total"` row, and adds one pooled `"Total"` row when two or more
+#' sites are shown. Pooled `eligible_percent` (denominator = `screened_n`) and
+#' `enrolled_percent` (denominator = `eligible_n`) are always recomputed from
+#' summed counts, never averaged across sites.
+#'
+#' @param screening_flow Prepared screening flow data frame with `site_code`,
+#'   `screened_n`, `eligible_n`, `not_eligible_n`, `eligibility_unknown_n`,
+#'   `enrolled_n`, `not_enrolled_n`, and `enrolment_unknown_n`.
+#' @param sites Optional character vector of authorised site codes.
+#' @return A `data.table` ordered by `site_code` (with `Total` last when 2+
+#'   sites are selected), or the original unavailable marker table unchanged.
+#' @export
+#'
+summarise_screening_flow_sites <- function(screening_flow, sites = NULL) {
+  site_code <- screened_n <- eligible_n <- not_eligible_n <- NULL
+  eligibility_unknown_n <- enrolled_n <- not_enrolled_n <- NULL
+  enrolment_unknown_n <- eligible_percent <- enrolled_percent <- NULL
+  status <- .is_total <- NULL
+
+  dt <- data.table::copy(data.table::as.data.table(screening_flow))
+  if (nrow(dt) > 0L && "status" %in% names(dt) &&
+      all(as.character(dt$status) == "unavailable")) {
+    return(dt)
+  }
+
+  needed <- c(
+    "site_code", "screened_n", "eligible_n", "not_eligible_n",
+    "eligibility_unknown_n", "enrolled_n", "not_enrolled_n",
+    "enrolment_unknown_n"
+  )
+  missing_cols <- setdiff(needed, names(dt))
+  if (length(missing_cols) > 0L) {
+    stop_quality_error(paste(
+      "screening_flow is missing columns:",
+      paste(missing_cols, collapse = ", ")
+    ))
+  }
+
+  dt <- dt[
+    !is.na(site_code) & nzchar(trimws(as.character(site_code))) &
+      site_code != "Total"
+  ]
+  if (!is.null(sites)) {
+    dt <- dt[site_code %in% as.character(sites)]
+  }
+  if (nrow(dt) == 0L) {
+    return(data.table::data.table(
+      site_code = character(),
+      screened_n = integer(),
+      eligible_n = integer(),
+      not_eligible_n = integer(),
+      eligibility_unknown_n = integer(),
+      enrolled_n = integer(),
+      not_enrolled_n = integer(),
+      enrolment_unknown_n = integer(),
+      eligible_percent = numeric(),
+      enrolled_percent = numeric(),
+      status = character()
+    ))
+  }
+
+  if (!"status" %in% names(dt)) {
+    dt[, status := "available"]
+  }
+
+  if (data.table::uniqueN(dt$site_code) > 1L) {
+    tot <- dt[, .(
+      site_code = "Total",
+      screened_n = as.integer(sum(screened_n, na.rm = TRUE)),
+      eligible_n = as.integer(sum(eligible_n, na.rm = TRUE)),
+      not_eligible_n = as.integer(sum(not_eligible_n, na.rm = TRUE)),
+      eligibility_unknown_n = as.integer(
+        sum(eligibility_unknown_n, na.rm = TRUE)
+      ),
+      enrolled_n = as.integer(sum(enrolled_n, na.rm = TRUE)),
+      not_enrolled_n = as.integer(sum(not_enrolled_n, na.rm = TRUE)),
+      enrolment_unknown_n = as.integer(sum(enrolment_unknown_n, na.rm = TRUE)),
+      status = if (all(status == "available")) "available" else "partial"
+    )]
+    dt <- data.table::rbindlist(list(dt, tot), use.names = TRUE, fill = TRUE)
+  }
+
+  dt[, `:=`(
+    eligible_percent = ifelse(
+      screened_n > 0L, round(100 * eligible_n / screened_n, 1), NA_real_
+    ),
+    enrolled_percent = ifelse(
+      eligible_n > 0L, round(100 * enrolled_n / eligible_n, 1), NA_real_
+    )
+  )]
+  dt[, .is_total := site_code == "Total"]
+  data.table::setorder(dt, .is_total, site_code)
+  dt[, .is_total := NULL]
+  data.table::setcolorder(dt, c(
+    "site_code", "screened_n", "eligible_n", "not_eligible_n",
+    "eligibility_unknown_n", "enrolled_n", "not_enrolled_n",
+    "enrolment_unknown_n", "eligible_percent", "enrolled_percent", "status"
+  ))
+  dt
 }
 
 #' Summarise key variable completeness by site or group

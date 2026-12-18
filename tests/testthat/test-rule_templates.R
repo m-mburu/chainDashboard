@@ -126,3 +126,560 @@ test_that("write_study_rule_draft creates valid draft files and preserves custom
   expect_identical(cfg$dashboard$clinical_bounds$bw, c(300, 6500))
   expect_false("phi_id" %in% unlist(cfg$dashboard$split_choices))
 })
+
+test_that("enabling clinical module leaves enrolment preview unchanged", {
+  tables <- list(
+    enrolment_by_site_day = data.frame(
+      site_code = c("A", "B"),
+      date_enrol = as.Date(c("2026-01-05", "2026-01-06")),
+      enrolled_n = c(3L, 2L)
+    ),
+    clinical_form_completeness = data.frame(
+      site_code = c("A", "B"),
+      form = c("Enrolment", "Enrolment"),
+      expected_due_n = c(3L, 2L),
+      complete_n = c(2L, 2L),
+      form_complete_percent = c(66.7, 100.0)
+    ),
+    clinical_field_completeness = data.frame(
+      site_code = c("A", "B"),
+      form = c("Enrolment", "Enrolment"),
+      applicable_required_n = c(6L, 4L),
+      answered_n = c(5L, 4L),
+      missing_required_n = c(1L, 0L),
+      completeness_percent = c(83.3, 100.0)
+    ),
+    clinical_query_overview = data.frame(
+      site_code = c("A", "B"),
+      query_group = c("Missing fields", "Missing fields"),
+      affected_records_n = c(1L, 0L),
+      open_cases_n = c(1L, 0L)
+    )
+  )
+  draft_enr <- suggest_study_rules(source_catalogue = tables)
+  draft_enr$modules$decision[draft_enr$modules$module == "enrolment"] <- "Use"
+  prev_enr <- preview_study_rules(draft_enr, tables)
+
+  draft_both <- suggest_study_rules(source_catalogue = tables)
+  draft_both$modules$decision[
+    draft_both$modules$module %in% c("enrolment", "clinical")
+  ] <- "Use"
+  prev_both <- preview_study_rules(draft_both, tables)
+
+  expect_identical(prev_both$total, prev_enr$total)
+  expect_identical(prev_both$curve, prev_enr$curve)
+  expect_true(all(c(
+    "clinical_form_completeness_card",
+    "clinical_field_completeness_card",
+    "clinical_query_overview_card"
+  ) %in% names(prev_both$outputs)))
+})
+
+test_that("enabling laboratory module leaves enrolment and clinical unchanged", {
+  tables <- list(
+    enrolment_by_site_day = data.frame(
+      site_code = c("A", "B"),
+      date_enrol = as.Date(c("2026-01-05", "2026-01-06")),
+      enrolled_n = c(3L, 2L)
+    ),
+    clinical_form_completeness = data.frame(
+      site_code = c("A", "B"),
+      form = c("Enrolment", "Enrolment"),
+      expected_due_n = c(3L, 2L),
+      complete_n = c(2L, 2L),
+      form_complete_percent = c(66.7, 100.0)
+    ),
+    lab_total_samples_by_site = data.frame(
+      site_code = c("A", "B"),
+      specimen_type = c("Blood", "Blood"),
+      time_point = c("Admission", "Admission"),
+      total_specimens_n = c(4L, 2L),
+      registered_n = c(3L, 2L),
+      rejected_n = c(1L, 0L)
+    ),
+    lab_ast_resistance_summary = data.frame(
+      site_code = "A",
+      drug = "ampicillin",
+      tested_n = 2L,
+      resistant_n = 1L,
+      percent_resistant = 50.0
+    ),
+    lab_rejected_specimens_worklist = data.frame(
+      site_code = "A",
+      specimen_id = "S9",
+      issue = "Leaked",
+      next_action = "Confirm"
+    ),
+    lab_missing_ast_worklist = data.frame(
+      site_code = "B",
+      isolate_id = "I3",
+      specimen_id = "S3",
+      issue = "No AST",
+      next_action = "Enter AST"
+    ),
+    lab_ast_conflict_worklist = data.frame(
+      site_code = "A",
+      specimen_id = "S2",
+      field = "ampicillin",
+      issue = "Conflict",
+      next_action = "Reconcile"
+    )
+  )
+  draft_prev <- suggest_study_rules(source_catalogue = tables)
+  draft_prev$modules$decision[
+    draft_prev$modules$module %in% c("enrolment", "clinical")
+  ] <- "Use"
+  prev_two <- preview_study_rules(draft_prev, tables)
+
+  draft_all <- suggest_study_rules(source_catalogue = tables)
+  draft_all$modules$decision[
+    draft_all$modules$module %in% c("enrolment", "clinical", "laboratory")
+  ] <- "Use"
+  prev_three <- preview_study_rules(draft_all, tables)
+
+  expect_identical(prev_three$total, prev_two$total)
+  expect_identical(prev_three$curve, prev_two$curve)
+  expect_identical(
+    prev_three$outputs$clinical_form_completeness_card,
+    prev_two$outputs$clinical_form_completeness_card
+  )
+  expect_true(all(c(
+    "lab_total_samples_card",
+    "lab_ast_resistance_card",
+    "lab_rejected_specimens_worklist_card",
+    "lab_missing_ast_worklist_card",
+    "lab_ast_conflict_worklist_card"
+  ) %in% names(prev_three$outputs)))
+})
+
+test_that("enabling reconciliation module leaves prior three modules unchanged", {
+  tables <- list(
+    enrolment_by_site_day = data.frame(
+      site_code = c("A", "B"),
+      date_enrol = as.Date(c("2026-01-05", "2026-01-06")),
+      enrolled_n = c(3L, 2L)
+    ),
+    clinical_form_completeness = data.frame(
+      site_code = c("A", "B"),
+      form = c("Enrolment", "Enrolment"),
+      expected_due_n = c(3L, 2L),
+      complete_n = c(2L, 2L),
+      form_complete_percent = c(66.7, 100.0)
+    ),
+    lab_total_samples_by_site = data.frame(
+      site_code = c("A", "B"),
+      specimen_type = c("Blood", "Blood"),
+      time_point = c("Admission", "Admission"),
+      total_specimens_n = c(4L, 2L),
+      registered_n = c(3L, 2L),
+      rejected_n = c(1L, 0L)
+    ),
+    lab_sample_completeness_summary = data.frame(
+      site_code = c("A", "B"),
+      sample_type = c("Blood culture", "Blood culture"),
+      eligible_n = c(3L, 2L),
+      collected_n = c(3L, 1L),
+      collected_pct = c(100.0, 50.0),
+      received_n = c(1L, 1L),
+      received_pct = c(33.3, 50.0),
+      collected_no_receipt_n = c(1L, 0L),
+      ambiguous_receipt_n = c(1L, 0L)
+    ),
+    lab_reconciliation_worklist = data.frame(
+      site_code = "A",
+      admission_id = "P03",
+      event = "Admission",
+      form = "Blood culture",
+      issue = "Missing receipt",
+      next_action = "Check KIDMS"
+    ),
+    lab_unmatched_kidms_worklist = data.frame(
+      site_code = "B",
+      admission_id = "P99",
+      specimen_id = "S99",
+      event = "Admission",
+      issue = "Unmatched",
+      next_action = "Check ID"
+    ),
+    lab_ambiguous_receipt_worklist = data.frame(
+      site_code = "A",
+      admission_id = "P02",
+      specimen_id = "S2a, S2b",
+      event = "Admission",
+      issue = "Ambiguous",
+      next_action = "Confirm"
+    ),
+    lab_date_mismatch_worklist = data.frame(
+      site_code = "A",
+      admission_id = "P01",
+      specimen_id = "S1",
+      event = "Admission",
+      source_status = "Difference: 3 day(s)",
+      issue = "Date mismatch",
+      next_action = "Align dates"
+    )
+  )
+
+  draft_prev <- suggest_study_rules(source_catalogue = tables)
+  draft_prev$modules$decision[
+    draft_prev$modules$module %in% c("enrolment", "clinical", "laboratory")
+  ] <- "Use"
+  prev_three <- preview_study_rules(draft_prev, tables)
+
+  draft_all <- suggest_study_rules(source_catalogue = tables)
+  draft_all$modules$decision[
+    draft_all$modules$module %in% c(
+      "enrolment", "clinical", "laboratory", "reconciliation"
+    )
+  ] <- "Use"
+  prev_four <- preview_study_rules(draft_all, tables)
+
+  expect_identical(prev_four$total, prev_three$total)
+  expect_identical(prev_four$curve, prev_three$curve)
+  expect_identical(
+    prev_four$outputs$clinical_form_completeness_card,
+    prev_three$outputs$clinical_form_completeness_card
+  )
+  expect_identical(
+    prev_four$outputs$lab_total_samples_card,
+    prev_three$outputs$lab_total_samples_card
+  )
+  expect_true(all(c(
+    "lab_sample_completeness_card",
+    "lab_reconciliation_worklist_card",
+    "lab_unmatched_kidms_worklist_card",
+    "lab_ambiguous_receipt_worklist_card",
+    "lab_date_mismatch_worklist_card"
+  ) %in% names(prev_four$outputs)))
+})
+
+test_that("enabling screening module leaves prior four modules unchanged", {
+  tables <- list(
+    enrolment_by_site_day = data.frame(
+      site_code = c("A", "B"),
+      date_enrol = as.Date(c("2026-01-05", "2026-01-06")),
+      enrolled_n = c(3L, 2L)
+    ),
+    clinical_form_completeness = data.frame(
+      site_code = c("A", "B"),
+      form = c("Enrolment", "Enrolment"),
+      expected_due_n = c(3L, 2L),
+      complete_n = c(2L, 2L),
+      form_complete_percent = c(66.7, 100.0)
+    ),
+    lab_total_samples_by_site = data.frame(
+      site_code = c("A", "B"),
+      specimen_type = c("Blood", "Blood"),
+      time_point = c("Admission", "Admission"),
+      total_specimens_n = c(4L, 2L),
+      registered_n = c(3L, 2L),
+      rejected_n = c(1L, 0L)
+    ),
+    lab_sample_completeness_summary = data.frame(
+      site_code = c("A", "B"),
+      sample_type = c("Blood culture", "Blood culture"),
+      eligible_n = c(3L, 2L),
+      collected_n = c(3L, 1L),
+      collected_pct = c(100.0, 50.0),
+      received_n = c(1L, 1L),
+      received_pct = c(33.3, 50.0),
+      collected_no_receipt_n = c(1L, 0L),
+      ambiguous_receipt_n = c(1L, 0L)
+    ),
+    screening_flow = data.frame(
+      site_code = c("A", "B"),
+      screened_n = c(5L, 4L),
+      eligible_n = c(4L, 3L),
+      not_eligible_n = c(1L, 0L),
+      eligibility_unknown_n = c(0L, 1L),
+      enrolled_n = c(3L, 2L),
+      not_enrolled_n = c(1L, 1L),
+      enrolment_unknown_n = c(0L, 0L),
+      eligible_percent = c(80.0, 75.0),
+      enrolled_percent = c(75.0, 66.7)
+    ),
+    screening_reasons = data.frame(
+      site_code = "A",
+      reason_label = "Declined consent",
+      screened_n = 5L,
+      reason_n = 1L,
+      reason_pct = 20.0
+    ),
+    screening_by_week = data.frame(
+      site_code = "A",
+      study_week = 1L,
+      week_start = as.Date("2026-01-05"),
+      week_end = as.Date("2026-01-11"),
+      screened_n = 5L,
+      eligible_n = 4L,
+      enrolled_n = 3L,
+      eligible_not_enrolled_n = 1L
+    ),
+    clinical_screening_missing_decision = data.frame(
+      site_code = "B",
+      screening_id = "S9",
+      issue = "Blank eligibility",
+      next_action = "Complete decision"
+    ),
+    screening_linkage_worklist = data.frame(
+      site_code = "B",
+      admission_id = "A9",
+      screening_id = "",
+      issue = "Missing link",
+      next_action = "Verify link"
+    )
+  )
+
+  draft_prev <- suggest_study_rules(source_catalogue = tables)
+  draft_prev$modules$decision[
+    draft_prev$modules$module %in% c(
+      "enrolment", "clinical", "laboratory", "reconciliation"
+    )
+  ] <- "Use"
+  prev_four <- preview_study_rules(draft_prev, tables)
+
+  draft_all <- suggest_study_rules(source_catalogue = tables)
+  draft_all$modules$decision[
+    draft_all$modules$module %in% c(
+      "enrolment", "clinical", "laboratory", "reconciliation", "screening"
+    )
+  ] <- "Use"
+  prev_five <- preview_study_rules(draft_all, tables)
+
+  expect_identical(prev_five$total, prev_four$total)
+  expect_identical(prev_five$curve, prev_four$curve)
+  expect_identical(
+    prev_five$outputs$lab_sample_completeness_card,
+    prev_four$outputs$lab_sample_completeness_card
+  )
+  expect_true(all(c(
+    "neonatal_screening_flow_card",
+    "neonatal_screening_reasons_card",
+    "screening_weekly_card",
+    "clinical_screening_cases",
+    "screening_linkage_worklist_card"
+  ) %in% names(prev_five$outputs)))
+})
+
+test_that("enabling followup module leaves prior five modules unchanged", {
+  tables <- list(
+    enrolment_by_site_day = data.frame(
+      site_code = c("A", "B"),
+      date_enrol = as.Date(c("2026-01-05", "2026-01-06")),
+      enrolled_n = c(3L, 2L)
+    ),
+    clinical_form_completeness = data.frame(
+      site_code = c("A", "B"),
+      form = c("Enrolment", "Enrolment"),
+      expected_due_n = c(3L, 2L),
+      complete_n = c(2L, 2L),
+      form_complete_percent = c(66.7, 100.0)
+    ),
+    lab_total_samples_by_site = data.frame(
+      site_code = c("A", "B"),
+      specimen_type = c("Blood", "Blood"),
+      time_point = c("Admission", "Admission"),
+      total_specimens_n = c(4L, 2L),
+      registered_n = c(3L, 2L),
+      rejected_n = c(1L, 0L)
+    ),
+    lab_sample_completeness_summary = data.frame(
+      site_code = c("A", "B"),
+      sample_type = c("Blood culture", "Blood culture"),
+      eligible_n = c(3L, 2L),
+      collected_n = c(3L, 1L),
+      collected_pct = c(100.0, 50.0),
+      received_n = c(1L, 1L),
+      received_pct = c(33.3, 50.0),
+      collected_no_receipt_n = c(1L, 0L),
+      ambiguous_receipt_n = c(1L, 0L)
+    ),
+    screening_flow = data.frame(
+      site_code = c("A", "B"),
+      screened_n = c(5L, 4L),
+      eligible_n = c(4L, 3L),
+      not_eligible_n = c(1L, 0L),
+      eligibility_unknown_n = c(0L, 1L),
+      enrolled_n = c(3L, 2L),
+      not_enrolled_n = c(1L, 1L),
+      enrolment_unknown_n = c(0L, 0L),
+      eligible_percent = c(80.0, 75.0),
+      enrolled_percent = c(75.0, 66.7)
+    ),
+    followup_summary = data.frame(
+      site_code = c("A", "B"),
+      visit_name = c("Day 28", "Day 28"),
+      enrolled_n = c(3L, 2L),
+      eligible_n = c(2L, 2L),
+      due_n = c(2L, 1L),
+      completed_n = c(1L, 1L),
+      in_window_n = c(0L, 1L),
+      overdue_n = c(1L, 0L),
+      completion_pct = c(50.0, 100.0)
+    ),
+    followup_upcoming_schedule = data.frame(
+      site_code = "B",
+      admission_id = "B2",
+      visit_name = "Day 28",
+      expected_date = as.Date("2026-02-03"),
+      window_start = as.Date("2026-01-30"),
+      window_end = as.Date("2026-02-10"),
+      days_until_due = 3,
+      status = "Upcoming"
+    ),
+    followup_overdue_worklist = data.frame(
+      site_code = "A",
+      admission_id = "A2",
+      event = "Day 28",
+      date_basis = as.Date("2026-02-02"),
+      source_status = "Window ended 2026-02-09",
+      issue = "Overdue",
+      next_action = "Trace"
+    ),
+    followup_visit_deviations = data.frame(
+      site_code = "B",
+      admission_id = "B1",
+      event = "Day 28",
+      date_basis = as.Date("2026-02-20"),
+      source_status = "+18 day(s) from target",
+      issue = "Outside window",
+      next_action = "Verify"
+    )
+  )
+
+  draft_prev <- suggest_study_rules(source_catalogue = tables)
+  draft_prev$modules$decision[
+    draft_prev$modules$module %in% c(
+      "enrolment", "clinical", "laboratory", "reconciliation", "screening"
+    )
+  ] <- "Use"
+  prev_five <- preview_study_rules(draft_prev, tables)
+
+  draft_all <- suggest_study_rules(source_catalogue = tables)
+  draft_all$modules$decision[
+    draft_all$modules$module %in% c(
+      "enrolment", "clinical", "laboratory", "reconciliation",
+      "screening", "followup"
+    )
+  ] <- "Use"
+  prev_six <- preview_study_rules(draft_all, tables)
+
+  expect_identical(prev_six$total, prev_five$total)
+  expect_identical(prev_six$curve, prev_five$curve)
+  expect_identical(
+    prev_six$outputs$neonatal_screening_flow_card,
+    prev_five$outputs$neonatal_screening_flow_card
+  )
+  expect_true(all(c(
+    "followup_summary_card",
+    "followup_upcoming_schedule_card",
+    "followup_overdue_worklist_card",
+    "followup_visit_deviations_card"
+  ) %in% names(prev_six$outputs)))
+})
+
+test_that("enabling clinical_explore module leaves all six prior modules unchanged", {
+  tables <- list(
+    enrolment_by_site_day = data.frame(
+      site_code = c("A", "B"),
+      date_enrol = as.Date(c("2026-01-05", "2026-01-06")),
+      enrolled_n = c(3L, 2L)
+    ),
+    clinical_form_completeness = data.frame(
+      site_code = c("A", "B"),
+      form = c("Enrolment", "Enrolment"),
+      expected_due_n = c(3L, 2L),
+      complete_n = c(2L, 2L),
+      form_complete_percent = c(66.7, 100.0)
+    ),
+    lab_total_samples_by_site = data.frame(
+      site_code = c("A", "B"),
+      specimen_type = c("Blood", "Blood"),
+      time_point = c("Admission", "Admission"),
+      total_specimens_n = c(4L, 2L),
+      registered_n = c(3L, 2L),
+      rejected_n = c(1L, 0L)
+    ),
+    lab_sample_completeness_summary = data.frame(
+      site_code = c("A", "B"),
+      sample_type = c("Blood culture", "Blood culture"),
+      eligible_n = c(3L, 2L),
+      collected_n = c(3L, 1L),
+      collected_pct = c(100.0, 50.0),
+      received_n = c(1L, 1L),
+      received_pct = c(33.3, 50.0),
+      collected_no_receipt_n = c(1L, 0L),
+      ambiguous_receipt_n = c(1L, 0L)
+    ),
+    screening_flow = data.frame(
+      site_code = c("A", "B"),
+      screened_n = c(5L, 4L),
+      eligible_n = c(4L, 3L),
+      not_eligible_n = c(1L, 0L),
+      eligibility_unknown_n = c(0L, 1L),
+      enrolled_n = c(3L, 2L),
+      not_enrolled_n = c(1L, 1L),
+      enrolment_unknown_n = c(0L, 0L),
+      eligible_percent = c(80.0, 75.0),
+      enrolled_percent = c(75.0, 66.7)
+    ),
+    followup_summary = data.frame(
+      site_code = c("A", "B"),
+      visit_name = c("Day 28", "Day 28"),
+      enrolled_n = c(3L, 2L),
+      eligible_n = c(2L, 2L),
+      due_n = c(2L, 1L),
+      completed_n = c(1L, 1L),
+      in_window_n = c(0L, 1L),
+      overdue_n = c(1L, 0L),
+      completion_pct = c(50.0, 100.0)
+    ),
+    clinical_baseline_summary = data.frame(
+      site_code = c("A", "B"),
+      characteristic = c("Sex", "Sex"),
+      canonical_type = c("categorical", "categorical"),
+      level = c("Female", "Female"),
+      denominator_n = c(3L, 2L),
+      summary_text = c("2 (66.7%)", "1 (50%)")
+    ),
+    clinical_measurement_summary = data.frame(
+      site_code = c("A", "B"),
+      characteristic = c("Birth weight (g)", "Birth weight (g)"),
+      unit = c("g", "g"),
+      plausible_n = c(3L, 2L),
+      out_of_range_n = c(0L, 0L),
+      missing_n = c(0L, 0L),
+      median_value = c(2950, 2700),
+      iqr_value = c(150, 200)
+    )
+  )
+
+  draft_prev <- suggest_study_rules(source_catalogue = tables)
+  draft_prev$modules$decision[
+    draft_prev$modules$module %in% c(
+      "enrolment", "clinical", "laboratory", "reconciliation",
+      "screening", "followup"
+    )
+  ] <- "Use"
+  prev_six <- preview_study_rules(draft_prev, tables)
+
+  draft_all <- suggest_study_rules(source_catalogue = tables)
+  draft_all$modules$decision[
+    draft_all$modules$module %in% c(
+      "enrolment", "clinical", "laboratory", "reconciliation",
+      "screening", "followup", "clinical_explore"
+    )
+  ] <- "Use"
+  prev_seven <- preview_study_rules(draft_all, tables)
+
+  expect_identical(prev_seven$total, prev_six$total)
+  expect_identical(prev_seven$curve, prev_six$curve)
+  expect_identical(
+    prev_seven$outputs$followup_summary_card,
+    prev_six$outputs$followup_summary_card
+  )
+  expect_true(all(c(
+    "clinical_baseline_summary_card",
+    "clinical_measurement_summary_card"
+  ) %in% names(prev_seven$outputs)))
+})

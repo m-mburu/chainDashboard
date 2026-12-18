@@ -427,3 +427,194 @@ testthat::test_that("measure_states, summarise_clinical_sign and summarise_categ
   testthat::expect_identical(cat_dt$category, c("Female", "missing"))
   testthat::expect_identical(cat_dt$denominator_n, c(3L, 3L))
 })
+
+testthat::test_that("summarise_form_completeness_sites pools counts without averaging rates", {
+  fc <- data.table::data.table(
+    site_code = c("Kilifi", "Mbagathi", "Total"),
+    form = rep("Enrolment", 3L),
+    form_name = rep("enrol", 3L),
+    cohort = rep("neonatal", 3L),
+    expected_due_n = c(10L, 30L, 999L),
+    complete_n = c(10L, 15L, 999L),
+    unverified_n = c(0L, 5L, 0L),
+    incomplete_n = c(0L, 5L, 0L),
+    not_started_n = c(0L, 5L, 0L),
+    future_n = c(1L, 2L, 0L),
+    excluded_n = c(0L, 1L, 0L),
+    unresolved_n = c(0L, 0L, 0L),
+    form_complete_percent = c(100.0, 50.0, 0.0),
+    source_status = rep("available", 3L)
+  )
+
+  # Pooled percentage is (10 + 15) / (10 + 30) = 62.5%, not mean(100, 50) = 75%.
+  pooled <- summarise_form_completeness_sites(fc)
+  testthat::expect_identical(pooled$site_code, c("Kilifi", "Mbagathi", "Total"))
+  testthat::expect_identical(pooled[site_code == "Total", expected_due_n], 40L)
+  testthat::expect_identical(pooled[site_code == "Total", complete_n], 25L)
+  testthat::expect_equal(pooled[site_code == "Total", form_complete_percent], 62.5)
+
+  # Single site returns no Total row.
+  one <- summarise_form_completeness_sites(fc, sites = "Kilifi")
+  testthat::expect_identical(one$site_code, "Kilifi")
+  testthat::expect_identical(nrow(one), 1L)
+
+  # Unavailable site prevents a misleading pooled percentage.
+  fc_unav <- data.table::copy(fc[site_code != "Total"])
+  fc_unav[site_code == "Mbagathi", `:=`(
+    source_status = "unavailable",
+    form_complete_percent = NA_real_
+  )]
+  res_unav <- summarise_form_completeness_sites(fc_unav)
+  testthat::expect_true(is.na(res_unav[site_code == "Total", form_complete_percent]))
+  testthat::expect_identical(
+    res_unav[site_code == "Total", source_status],
+    "partial_availability"
+  )
+})
+
+testthat::test_that("summarise_lab_activity_sites pools counts without averaging rates", {
+  sp <- data.table::data.table(
+    site_code = c("Kilifi", "Mbagathi"),
+    specimen_type = c("Blood", "Blood"),
+    time_point = c("Admission", "Admission"),
+    total_specimens_n = c(10L, 30L),
+    registered_n = c(10L, 20L),
+    rejected_n = c(0L, 10L)
+  )
+  # Pooled rejected_pct is 10 / 40 = 25.0%, not mean(0, 33.3) = 16.7%.
+  pooled <- summarise_lab_activity_sites(sp)
+  testthat::expect_identical(pooled$site_code, c("Kilifi", "Mbagathi", "Total"))
+  testthat::expect_identical(pooled[site_code == "Total", total_specimens_n], 40L)
+  testthat::expect_equal(pooled[site_code == "Total", rejected_pct], 25.0)
+  testthat::expect_equal(pooled[site_code == "Total", registered_pct], 75.0)
+
+  one <- summarise_lab_activity_sites(sp, sites = "Kilifi")
+  testthat::expect_identical(one$site_code, "Kilifi")
+
+  unav <- data.table::data.table(status = "unavailable", note = "Not captured")
+  testthat::expect_identical(summarise_lab_activity_sites(unav)$status, "unavailable")
+})
+
+testthat::test_that("summarise_sample_reconciliation_sites pools counts without averaging rates", {
+  sc <- data.table::data.table(
+    site_code = c("Kilifi", "Mbagathi"),
+    sample_type = c("Blood culture", "Blood culture"),
+    eligible_n = c(10L, 30L),
+    collected_n = c(10L, 15L),
+    collected_pct = c(100.0, 50.0),
+    received_n = c(8L, 12L),
+    received_pct = c(80.0, 40.0),
+    collected_no_receipt_n = c(1L, 3L),
+    ambiguous_receipt_n = c(1L, 0L),
+    due_missing_n = c(0L, 15L),
+    exceptions_n = c(0L, 0L),
+    not_yet_due_n = c(0L, 0L),
+    source_status = c("available", "available")
+  )
+  # Pooled collected_pct is 25 / 40 = 62.5%; received_pct is 20 / 40 = 50.0%.
+  pooled <- summarise_sample_reconciliation_sites(sc)
+  testthat::expect_identical(pooled$site_code, c("Kilifi", "Mbagathi", "Total"))
+  testthat::expect_equal(pooled[site_code == "Total", collected_pct], 62.5)
+  testthat::expect_equal(pooled[site_code == "Total", received_pct], 50.0)
+  testthat::expect_identical(pooled[site_code == "Total", ambiguous_receipt_n], 1L)
+
+  one <- summarise_sample_reconciliation_sites(sc, sites = "Kilifi")
+  testthat::expect_identical(one$site_code, "Kilifi")
+
+  sc_part <- data.table::copy(sc)
+  sc_part[site_code == "Mbagathi", `:=`(
+    received_n = NA_integer_,
+    received_pct = NA_real_,
+    source_status = "partial"
+  )]
+  res_part <- summarise_sample_reconciliation_sites(sc_part)
+  testthat::expect_true(is.na(res_part[site_code == "Total", received_pct]))
+  testthat::expect_identical(res_part[site_code == "Total", source_status], "partial")
+})
+
+testthat::test_that("summarise_screening_flow_sites pools counts without averaging rates", {
+  sf <- data.table::data.table(
+    site_code = c("Kilifi", "Mbagathi"),
+    screened_n = c(10L, 30L),
+    eligible_n = c(10L, 10L),
+    not_eligible_n = c(0L, 15L),
+    eligibility_unknown_n = c(0L, 5L),
+    enrolled_n = c(8L, 2L),
+    not_enrolled_n = c(2L, 8L),
+    enrolment_unknown_n = c(0L, 0L),
+    status = c("available", "available")
+  )
+  # Pooled eligible_percent = 20 / 40 = 50.0% (not mean(100, 33.3) = 66.7%).
+  # Pooled enrolled_percent = 10 / 20 = 50.0% (not mean(80, 20) = 50%).
+  pooled <- summarise_screening_flow_sites(sf)
+  testthat::expect_identical(pooled$site_code, c("Kilifi", "Mbagathi", "Total"))
+  testthat::expect_equal(pooled[site_code == "Total", eligible_percent], 50.0)
+  testthat::expect_equal(pooled[site_code == "Total", enrolled_percent], 50.0)
+
+  one <- summarise_screening_flow_sites(sf, sites = "Kilifi")
+  testthat::expect_identical(one$site_code, "Kilifi")
+
+  unav <- data.table::data.table(status = "unavailable", note = "Not captured")
+  testthat::expect_identical(
+    summarise_screening_flow_sites(unav)$status, "unavailable"
+  )
+})
+
+testthat::test_that("summarise_followup_sites pools counts without averaging rates", {
+  fu <- data.table::data.table(
+    site_code = c("Kilifi", "Mbagathi"),
+    visit_name = c("Day 28", "Day 28"),
+    enrolled_n = c(12L, 30L),
+    excluded_death_n = c(2L, 0L),
+    excluded_site_n = c(0L, 0L),
+    eligible_n = c(10L, 30L),
+    due_n = c(10L, 30L),
+    completed_n = c(10L, 15L),
+    in_window_n = c(0L, 0L),
+    not_yet_due_n = c(0L, 0L),
+    overdue_n = c(0L, 15L),
+    status = c("available", "available")
+  )
+  # Pooled completion_pct = 25 / 40 = 62.5%, not mean(100, 50) = 75.0%.
+  pooled <- summarise_followup_sites(fu)
+  testthat::expect_identical(pooled$site_code, c("Kilifi", "Mbagathi", "Total"))
+  testthat::expect_equal(pooled[site_code == "Total", completion_pct], 62.5)
+
+  one <- summarise_followup_sites(fu, sites = "Kilifi")
+  testthat::expect_identical(one$site_code, "Kilifi")
+
+  unav <- data.table::data.table(status = "unavailable", note = "Not captured")
+  testthat::expect_identical(
+    summarise_followup_sites(unav)$status, "unavailable"
+  )
+})
+
+testthat::test_that("summarise_clinical_baseline_sites pools categorical counts without averaging rates", {
+  bs <- data.table::data.table(
+    site_code = c("Kilifi", "Mbagathi", "Kilifi", "Mbagathi"),
+    variable_field_name = c("sex", "sex", "bw", "bw"),
+    characteristic = c("Sex", "Sex", "Birth weight (g)", "Birth weight (g)"),
+    canonical_type = c("categorical", "categorical", "numeric", "numeric"),
+    level = c("Female", "Female", "Median (IQR)", "Median (IQR)"),
+    denominator_n = c(10L, 30L, 10L, 28L),
+    count_n = c(10L, 15L, NA_integer_, NA_integer_),
+    summary_text = c("10 (100%)", "15 (50%)", "3000 (2800 - 3200)", "2900 (2600 - 3100)")
+  )
+  # Pooled Female = 25 / 40 = 62.5%, never mean(100, 50) = 75%.
+  pooled <- summarise_clinical_baseline_sites(bs)
+  testthat::expect_true("Overall" %in% names(pooled))
+  testthat::expect_identical(pooled[level == "Female", Overall], "25 (62.5%)")
+  testthat::expect_identical(
+    pooled[canonical_type == "numeric", Overall],
+    "n=38 plausible"
+  )
+
+  one <- summarise_clinical_baseline_sites(bs, sites = "Kilifi")
+  testthat::expect_false("Overall" %in% names(one))
+  testthat::expect_false("Mbagathi" %in% names(one))
+
+  unav <- data.table::data.table(status = "unavailable", note = "Not captured")
+  testthat::expect_identical(
+    summarise_clinical_baseline_sites(unav)$status, "unavailable"
+  )
+})

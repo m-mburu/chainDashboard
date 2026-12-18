@@ -62,6 +62,25 @@ study_rule_templates <- function(weekly = c("prepared", "selected_days")) {
     card("enrolment", "Home", "enrolment", "Enrolment",
          "neonatal_undated", "Admissions without dates",
          "neonatal_undated_admissions", "site_code=Site|undated_n=Undated"),
+    card("clinical", "Clinical Reports|Form completeness",
+         "clinical_completeness", "Form and field completeness",
+         "clinical_form_completeness_card",
+         "Form completion by site and form",
+         "clinical_form_completeness",
+         paste0(
+           "site_code=Site|form=Form|expected_due_n=Due|",
+           "complete_n=Complete|form_complete_percent=Complete (%)"
+         )),
+    card("clinical", "Clinical Reports|Form completeness",
+         "clinical_completeness", "Form and field completeness",
+         "clinical_field_completeness_card",
+         "Required field completeness by site and form",
+         "clinical_field_completeness",
+         paste0(
+           "site_code=Site|form=Form|applicable_required_n=Applicable|",
+           "answered_n=Answered|missing_required_n=Missing|",
+           "completeness_percent=Complete (%)"
+         )),
     card("clinical", "Clinical Queries|Query overview",
          "clinical_query_overview", "Query overview",
          "clinical_query_overview_card", "Outstanding clinical queries",
@@ -78,11 +97,195 @@ study_rule_templates <- function(weekly = c("prepared", "selected_days")) {
     card("laboratory", "Lab Reports|Sample completeness and totals",
          "lab_total_samples", "Total KIDMS samples", "lab_total_samples_card",
          "Specimens by site and time point", "lab_total_samples_by_site", lab),
+    card("laboratory", "Lab Reports|Antimicrobial susceptibility",
+         "lab_ast_resistance", "Antimicrobial resistance",
+         "lab_ast_resistance_card",
+         "Routine AST resistance by site and drug",
+         "lab_ast_resistance_summary",
+         paste0(
+           "site_code=Site|drug=Drug|tested_n=Tested|",
+           "resistant_n=Resistant|percent_resistant=Resistant (%)"
+         )),
     card("laboratory", "Lab Queries|Laboratory queries",
          "lab_kidms_turnaround", "Rejected specimens",
          "lab_rejected_specimens_worklist_card", "Rejected or unreceived specimens",
          "lab_rejected_specimens_worklist",
-         "site_code=Site|specimen_id=Specimen ID|issue=Issue|next_action=Action")
+         "site_code=Site|specimen_id=Specimen ID|issue=Issue|next_action=Action"),
+    card("laboratory", "Lab Queries|Laboratory queries",
+         "lab_ast_queries", "Susceptibility queries",
+         "lab_missing_ast_worklist_card", "Missing or unusable AST",
+         "lab_missing_ast_worklist",
+         paste0(
+           "site_code=Site|isolate_id=Isolate ID|specimen_id=Specimen ID|",
+           "issue=Issue|next_action=Action"
+         )),
+    card("laboratory", "Lab Queries|Laboratory queries",
+         "lab_ast_queries", "Susceptibility queries",
+         "lab_ast_conflict_worklist_card", "Conflicting AST results",
+         "lab_ast_conflict_worklist",
+         paste0(
+           "site_code=Site|specimen_id=Specimen ID|field=Drug|",
+           "issue=Issue|next_action=Action"
+         )),
+    card("reconciliation", "Lab Reports|Sample completeness and totals",
+         "lab_sample_completeness", "Sample completeness",
+         "lab_sample_completeness_card",
+         "Clinical collection vs KIDMS receipt",
+         "lab_sample_completeness_summary",
+         paste0(
+           "site_code=Site|sample_type=Sample|eligible_n=Eligible|",
+           "collected_n=Collected|collected_pct=Collected (%)|",
+           "received_n=Received|received_pct=Received (%)|",
+           "collected_no_receipt_n=No receipt|ambiguous_receipt_n=Ambiguous"
+         )),
+    card("reconciliation", "Lab Queries|Clinical to lab reconciliation",
+         "lab_reconciliation", "Sample reconciliation queries",
+         "lab_reconciliation_worklist_card",
+         "Collected without KIDMS receipt",
+         "lab_reconciliation_worklist",
+         paste0(
+           "site_code=Site|admission_id=Admission ID|event=Time point|",
+           "form=Sample|issue=Issue|next_action=Action"
+         )),
+    card("reconciliation", "Lab Queries|Clinical to lab reconciliation",
+         "lab_reconciliation", "Sample reconciliation queries",
+         "lab_unmatched_kidms_worklist_card",
+         "KIDMS receipts without clinical collection",
+         "lab_unmatched_kidms_worklist",
+         paste0(
+           "site_code=Site|admission_id=Record ID|specimen_id=Specimen ID|",
+           "event=Time point|issue=Issue|next_action=Action"
+         )),
+    card("reconciliation", "Lab Queries|Clinical to lab reconciliation",
+         "lab_reconciliation", "Sample reconciliation queries",
+         "lab_ambiguous_receipt_worklist_card",
+         "Ambiguous KIDMS receipt matches",
+         "lab_ambiguous_receipt_worklist",
+         paste0(
+           "site_code=Site|admission_id=Admission ID|specimen_id=Specimens|",
+           "event=Time point|issue=Issue|next_action=Action"
+         )),
+    card("reconciliation", "Lab Queries|Clinical to lab reconciliation",
+         "lab_reconciliation", "Sample reconciliation queries",
+         "lab_date_mismatch_worklist_card",
+         "Clinical vs KIDMS collection date mismatches",
+         "lab_date_mismatch_worklist",
+         paste0(
+           "site_code=Site|admission_id=Admission ID|specimen_id=Specimen ID|",
+           "event=Time point|source_status=Difference|issue=Issue|",
+           "next_action=Action"
+         )),
+    card("screening", "Clinical Reports|Screening and enrolment",
+         "neonatal_screening", "Screening and enrolment",
+         "neonatal_screening_flow_card",
+         "Screening, eligibility and enrolment by site",
+         "screening_flow",
+         paste0(
+           "site_code=Site|screened_n=Screened|eligible_n=Eligible|",
+           "not_eligible_n=Not eligible|eligibility_unknown_n=Elig. unknown|",
+           "enrolled_n=Enrolled|not_enrolled_n=Not enrolled|",
+           "enrolment_unknown_n=Enrol. unknown|",
+           "eligible_percent=Eligible (%)|enrolled_percent=Enrolled (%)"
+         )),
+    card("screening", "Clinical Reports|Screening and enrolment",
+         "neonatal_screening", "Screening and enrolment",
+         "neonatal_screening_reasons_card",
+         "Screening ineligibility and refusal reasons",
+         "screening_reasons",
+         paste0(
+           "site_code=Site|reason_label=Reason|screened_n=Screened|",
+           "reason_n=Count|reason_pct=Percent (%)"
+         )),
+    card("screening", "Clinical Reports|Screening and enrolment",
+         "neonatal_screening", "Screening and enrolment",
+         "screening_weekly_card",
+         "Weekly screening and enrolment by site",
+         "screening_by_week",
+         paste0(
+           "site_code=Site|study_week=Week|week_start=Week start|",
+           "week_end=Week end|screened_n=Screened|eligible_n=Eligible|",
+           "enrolled_n=Enrolled|eligible_not_enrolled_n=Not enrolled"
+         ),
+         date = "week_start"),
+    card("screening", "Clinical Queries|Screening and clinical linkage",
+         "neonatal_linkage", "Screening and admission linkage",
+         "clinical_screening_cases",
+         "Screening records without an eligibility decision",
+         "clinical_screening_missing_decision",
+         "site_code=Site|screening_id=Screening ID|issue=Issue|next_action=Action"),
+    card("screening", "Clinical Queries|Screening and clinical linkage",
+         "neonatal_linkage", "Screening and admission linkage",
+         "screening_linkage_worklist_card",
+         "Admissions with a screening-link issue",
+         "screening_linkage_worklist",
+         paste0(
+           "site_code=Site|admission_id=Admission ID|",
+           "screening_id=Screening ID|issue=Issue|next_action=Action"
+         )),
+    card("followup", "Clinical Reports|Follow-up",
+         "followup_overview", "Follow-up summary",
+         "followup_summary_card",
+         "Follow-up completion by site and visit",
+         "followup_summary",
+         paste0(
+           "site_code=Site|visit_name=Visit|enrolled_n=Enrolled|",
+           "eligible_n=Eligible|due_n=Due|completed_n=Completed|",
+           "in_window_n=In window|overdue_n=Overdue|",
+           "completion_pct=Completed (%)"
+         )),
+    card("followup", "Clinical Reports|Upcoming follow-up schedule",
+         "followup_upcoming", "Upcoming follow-up schedule",
+         "followup_upcoming_schedule_card",
+         "Upcoming and in-window follow-up visits",
+         "followup_upcoming_schedule",
+         paste0(
+           "site_code=Site|admission_id=Admission ID|visit_name=Visit|",
+           "expected_date=Expected date|window_start=Window start|",
+           "window_end=Window end|days_until_due=Days to due|status=Status"
+         ),
+         date = "expected_date"),
+    card("followup", "Clinical Queries|Follow-up queries",
+         "followup_queries", "Follow-up queries",
+         "followup_overdue_worklist_card",
+         "Overdue follow-up visits",
+         "followup_overdue_worklist",
+         paste0(
+           "site_code=Site|admission_id=Admission ID|event=Visit|",
+           "date_basis=Expected date|source_status=Overdue detail|",
+           "issue=Issue|next_action=Action"
+         ),
+         date = "date_basis"),
+    card("followup", "Clinical Queries|Follow-up queries",
+         "followup_queries", "Follow-up queries",
+         "followup_visit_deviations_card",
+         "Out-of-window follow-up visit deviations",
+         "followup_visit_deviations",
+         paste0(
+           "site_code=Site|admission_id=Admission ID|event=Visit|",
+           "date_basis=Actual date|source_status=Deviation|",
+           "issue=Issue|next_action=Action"
+         ),
+         date = "date_basis"),
+    card("clinical_explore", "Clinical Reports|Study characteristics",
+         "clinical_baseline", "Baseline characteristics",
+         "clinical_baseline_summary_card",
+         "Baseline characteristics by site",
+         "clinical_baseline_summary",
+         paste0(
+           "site_code=Site|characteristic=Characteristic|",
+           "canonical_type=Type|level=Level|denominator_n=Denominator|",
+           "summary_text=Summary"
+         )),
+    card("clinical_explore", "Visualisations|Measurements",
+         "clinical_measurements", "Named measurements",
+         "clinical_measurement_summary_card",
+         "Numeric measurements and plausibility by site",
+         "clinical_measurement_summary",
+         paste0(
+           "site_code=Site|characteristic=Measurement|unit=Unit|",
+           "plausible_n=Plausible|out_of_range_n=Out of range|",
+           "missing_n=Missing|median_value=Median|iqr_value=IQR"
+         ))
   )
   data.table::rbindlist(cards)
 }
@@ -458,7 +661,11 @@ write_study_rule_draft <- function(review,
     dashboard = list(
       all_sites_label = "All authorised sites",
       population_table = NULL,
-      query_overview = NULL
+      query_overview = if ("clinical" %in% selected) {
+        "clinical_query_overview"
+      } else {
+        NULL
+      }
     )
   )
 
