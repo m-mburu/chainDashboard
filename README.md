@@ -44,12 +44,12 @@ the shared app and existing studies unchanged. On subsequent visits, use
 `study <- file.path(app_dir, "studies", "newstudy")` and run the
 validator again.
 
-| File                                           | What it controls                                            |
-|------------------------------------------------|-------------------------------------------------------------|
-| `README.Rmd` and `settings.yml`                | Team exercise and display name                              |
-| `rules.csv`                                    | Which table, date field and columns each card uses          |
-| `filters.csv`                                  | Which card fields each selector filters                     |
-| `R/custom-cards.R` and `R/custom-flow.R`       | Optional calculations and flow diagrams                     |
+| File | What it controls |
+|----|----|
+| `README.Rmd` and `settings.yml` | Team exercise and display name |
+| `rules.csv` | Which table, date field and columns each card uses |
+| `filters.csv` | Which card fields each selector filters |
+| `R/custom-cards.R` and `R/custom-flow.R` | Optional calculations and flow diagrams |
 | `tests/example.R` and `tests/test-dashboard.R` | Synthetic counts and checks of the filters and CSV download |
 
 ## Preview the example
@@ -150,17 +150,17 @@ Each topic has a flat source under `dev/`. Fusen generates grouped R and
 test files in the standard package directories. The
 [manifest](dev/config_fusen.yaml) links the two.
 
-| Flat directory          | Responsibility                                                       |
-|-------------------------|----------------------------------------------------------------------|
-| `dev/metadata/`         | Compile dashboard metadata and validate study event definitions.     |
-| `dev/rules/`            | Normalise filters and evaluate compiled rules.                       |
-| `dev/events/`           | Build and summarise visit worklists.                                 |
-| `dev/study_monitoring/` | Weekly screening and study flow summaries.                           |
-| `dev/quality/`          | Form completeness and read-only query tables.                        |
-| `dev/repositories/`     | Read authorised project rules, query settings and provider statuses. |
-| `dev/reporting/`        | Report specifications and PDF rendering.                             |
-| `dev/layout/`           | Validate, generate and score layout candidates.                      |
-| `dev/usage/`            | Summarise usage events collected and validated by the app.           |
+| Flat directory | Responsibility |
+|----|----|
+| `dev/metadata/` | Compile dashboard metadata and validate study event definitions. |
+| `dev/rules/` | Normalise filters and evaluate compiled rules. |
+| `dev/events/` | Build and summarise visit worklists. |
+| `dev/study_monitoring/` | Weekly screening and study flow summaries. |
+| `dev/quality/` | Form completeness and read-only query tables. |
+| `dev/repositories/` | Read authorised project rules, query settings and provider statuses. |
+| `dev/reporting/` | Report specifications and PDF rendering. |
+| `dev/layout/` | Validate, generate and score layout candidates. |
+| `dev/usage/` | Summarise usage events collected and validated by the app. |
 
 Dashboard compilation, rule evaluation, report preparation and PDF/CSV
 export, enrolment summaries, visit worklists, weekly screening, study
