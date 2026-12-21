@@ -70,8 +70,10 @@ run_chain_dashboard <- function(study_name,
       call. = FALSE
     )
   }
-  study_module <- file.path(app_root, study_name, "R", "study.R")
-  settings <- file.path(app_root, study_name, "settings.yml")
+  studies <- file.path(app_root, "studies")
+  parent <- if (dir.exists(studies)) studies else app_root
+  study_module <- file.path(parent, study_name, "R", "study.R")
+  settings <- file.path(parent, study_name, "settings.yml")
   if (!file.exists(settings) && !file.exists(study_module)) {
     stop(
       "Study '", study_name, "' was not found. Check settings.yml or R/study.R.",

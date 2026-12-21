@@ -1,4 +1,4 @@
-# Run from the ProposedShiny root in a fresh R session.
+# Run from the chainShiny root in a fresh R session.
 Sys.setenv(CHAIN_STUDY = "{{id}}", {{prefix}}_DEMO = "true")
 source("app.R", local = TRUE)
 stopifnot(!is.null(app), app$release_id == "SYNTHETIC TRAINING DATA")

@@ -39,6 +39,17 @@ parse_study_rules_csv <- function(csv) {
     error = invalid_csv,
     warning = invalid_csv
   )
+  validate_study_cards(rules)
+}
+```
+
+```{r function-validate_study_cards}
+#' Check the common catalogue contract after decoding storage
+#' @param rules One character data frame with one row per card.
+#' @return Validated cards in standard column order.
+#' @noRd
+#' @filename study_rule_repository
+validate_study_cards <- function(rules) {
   required <- c(
     "section", "view_id", "view_title", "card_id", "card_title", "type",
     "dataset", "date_field", "where", "fields", "note"
@@ -285,5 +296,305 @@ testthat::test_that("the database stores complete catalogues per project", {
   )
   testthat::expect_identical(read_study_rules_db(connection, "study_b")$rules,
     imported)
+})
+```
+
+```{r function-legacy_table_cards}
+#' Apply legacy table placements to reviewed study cards
+#'
+#' @param rules Decoded tables from [read_legacy_rules()] for one project.
+#' @param reviewed Catalogue from [read_study_rules_csv()]. Each row approves
+#'   one plain summary by rule name, dataset, page and subpage / tab title.
+#' @return A catalogue with legacy titles and field order. Unmapped rules
+#'   are excluded. Missing, ambiguous or unsupported mappings stop the load.
+#'   No stored R code is evaluated.
+#' @export
+#' @filename study_rule_repository
+legacy_table_cards <- function(rules, reviewed) {
+  prepared <- prepare_legacy_rules(rules)
+  process <- prepared$process_rules
+  placements <- prepared$present_rules
+  details <- prepared$process_details
+  blank <- function(x) is.na(x) | !nzchar(trimws(as.character(x)))
+  if (!nrow(reviewed) || any(reviewed$type != "table") ||
+      any(!blank(reviewed$where))) {
+    stop("Only reviewed plain tables can use legacy summary rules.")
+  }
+
+  for (i in seq_len(nrow(reviewed))) {
+    card <- reviewed[i, ]
+    matches <- which(placements$rule_name == card$card_id &
+                       placements$page == card$section)
+    if (length(matches) != 1L) {
+      stop("Expected one active placement for ", card$card_id, ".")
+    }
+    placement <- placements[matches]
+    path <- c(placement$subpage, placement$tab)
+    view <- paste(path[!blank(path)], collapse = " / ")
+    rule <- process[match(placement$process_rule_id, process$id)]
+    plain <- c(
+      rule$action, rule$output, rule$target_variable, rule$meta_data,
+      rule$code_chunk, placement$action, placement$output,
+      placement$return_fields, placement$meta_data
+    )
+    supported <- c(
+      view == card$view_title, placement$ui_type == "DataTable",
+      !blank(placement$title), rule$rule_type == "summary",
+      rule$dataset == card$dataset, rule$use_custom_code == 0,
+      all(blank(plain)), !rule$id %in% details$rule_id,
+      !"global_input" %in% details$rule_type,
+      !blank(rule$return_fields)
+    )
+    if (!isTRUE(all(supported))) {
+      stop("Review the legacy summary definition for ", card$card_id, ".")
+    }
+
+    # Keep the release's site and date controls outside the projection.
+    fields <- trimws(strsplit(rule$return_fields, ",", fixed = TRUE)[[1L]])
+    approved <- strsplit(card$fields, "|", fixed = TRUE)[[1L]]
+    projected <- paste0(fields, "=", fields)
+    if (endsWith(trimws(rule$return_fields), ",") ||
+        anyDuplicated(fields) || !setequal(projected, approved)) {
+      stop("Legacy fields differ from the reviewed table for ", card$card_id)
+    }
+    reviewed$fields[i] <- paste(projected, collapse = "|")
+    reviewed$card_title[i] <- placement$title
+  }
+  reviewed
+}
+```
+
+```{r examples-legacy_table_cards}
+reviewed <- data.frame(
+  section = "Lab", view_id = "reports", view_title = "Reports",
+  card_id = "counts", card_title = "Counts", type = "table",
+  dataset = "totals", date_field = "day", where = "",
+  fields = "site=site|n=n", note = ""
+)
+rules <- list(
+  process_rules = data.frame(
+    id = 1L, rule_name = "counts", dataset = "totals", status = "On",
+    rule_type = "summary", return_fields = "n, site", use_custom_code = 0L,
+    target_variable = "", action = "", output = "", meta_data = "",
+    code_chunk = ""
+  ),
+  present_rules = data.frame(
+    page = "Lab", subpage = "", tab = "Reports", rule_name = "counts",
+    title = "Updated", ui_type = "DataTable", action = "", output = NA,
+    return_fields = "", meta_data = ""
+  ),
+  process_details = data.frame(rule_id = integer(), rule_type = character())
+)
+result <- legacy_table_cards(rules, reviewed)
+result$card_title
+```
+
+```{r tests-legacy_table_cards}
+testthat::test_that("legacy summaries use reviewed fields and stable IDs", {
+  reviewed <- data.frame(
+    section = "Lab", view_id = "reports", view_title = "Reports",
+    card_id = "counts", card_title = "Counts", type = "table",
+    dataset = "totals", date_field = "day", where = "",
+    fields = "site=site|n=n", note = ""
+  )
+  rules <- list(
+    process_rules = data.frame(
+      id = 1L, rule_name = "counts", dataset = "totals", status = "On",
+      rule_type = "summary", return_fields = "n, site", use_custom_code = 0L,
+      target_variable = "", action = "", output = "", meta_data = "",
+      code_chunk = ""
+    ),
+    present_rules = data.frame(
+      page = "Lab", subpage = "", tab = "Reports", rule_name = "counts",
+      title = "Updated", ui_type = "DataTable", action = "", output = NA,
+      return_fields = "", meta_data = ""
+    ),
+    process_details = data.frame(rule_id = integer(), rule_type = character())
+  )
+  result <- legacy_table_cards(rules, reviewed)
+  testthat::expect_identical(result$card_title, "Updated")
+  testthat::expect_identical(result$fields, "n=n|site=site")
+  testthat::expect_identical(result$card_id, "counts")
+  for (change in list(
+    list(status = "off"), list(use_custom_code = 1L),
+    list(dataset = "another"), list(return_fields = "site,private"),
+    list(return_fields = "n,n"), list(action = "count")
+  )) {
+    invalid <- rules
+    invalid$process_rules[names(change)] <- change
+    testthat::expect_error(legacy_table_cards(invalid, reviewed))
+  }
+  rules$process_details <- data.frame(rule_id = 1L, rule_type = "filter")
+  testthat::expect_error(legacy_table_cards(rules, reviewed))
+})
+```
+
+```{r function-legacy_card_rows}
+#' Prepare native cards for the existing process and presentation tables
+#'
+#' @param cards One validated study catalogue from [read_study_rules_csv()].
+#' @param project_id Positive integer from the project register.
+#' @param datasets Dataset register with id, project_id and data_url.
+#' @param off_key Integer key verified to decode as Off in Status.
+#' @return Two data frames without auto-increment IDs. No database writes.
+#'   Native cards must stay inactive in the original renderer.
+#' @export
+#' @filename study_rule_repository
+legacy_card_rows <- function(cards, project_id, datasets, off_key) {
+  cards <- validate_study_cards(as.data.frame(cards))
+  integer_key <- function(x) {
+    is.numeric(x) && length(x) == 1L && isTRUE(x == as.integer(x))
+  }
+  if (!integer_key(project_id) || project_id <= 0 || !integer_key(off_key)) {
+    stop("Check the registered project and inactive status key.")
+  }
+  if (anyNA(cards) || !all(vapply(cards, is.character, logical(1))) ||
+      !all(c("project_id", "id", "data_url") %in% names(datasets))) {
+    stop("Supply complete character cards and a dataset register.")
+  }
+  local <- datasets[which(datasets$project_id == project_id), ]
+  index <- match(cards$dataset, local$data_url)
+  duplicates <- local$data_url[duplicated(local$data_url)]
+  if (anyNA(index) || any(cards$dataset %in% duplicates) ||
+      anyNA(local$id[index]) || any(local$id[index] <= 0)) {
+    stop("Register each dataset exactly once for this project.")
+  }
+
+  # Keep the native calculation separate from legacy lookup codes.
+  settings <- c("type", "date_field", "where", "note")
+  metadata <- vapply(seq_len(nrow(cards)), function(i) {
+    values <- as.list(cards[i, settings])
+    as.character(jsonlite::toJSON(values, auto_unbox = TRUE))
+  }, character(1))
+  namespaced <- paste0("chain_v2_", cards$card_id)
+  if (anyDuplicated(tolower(namespaced)) ||
+      any(nchar(namespaced) > 200L) || any(nchar(metadata) > 1000L) ||
+      any(nchar(cards$fields) > 1000L) || any(nchar(cards$card_title) > 500L) ||
+      any(nchar(cards$section) > 200L) || any(nchar(cards$view_id) > 200L) ||
+      any(nchar(cards$view_title) > 200L)) {
+    stop("Card names conflict or exceed legacy column limits.")
+  }
+  process <- data.frame(
+    project_id = project_id, rule_name = namespaced, dataset = local$id[index],
+    status = off_key, use_custom_code = 0L, return_fields = cards$fields,
+    meta_data = metadata
+  )
+  presentation <- data.frame(
+    project_id = project_id, object_name = namespaced, title = cards$card_title,
+    page = cards$section, subpage = cards$view_title, tab = cards$view_id,
+    order_id = seq_len(nrow(cards))
+  )
+  list(process_rules = process, present_rules = presentation)
+}
+```
+
+```{r examples-legacy_card_rows}
+cards <- data.frame(
+  section = "Home", view_id = "counts", view_title = "Counts",
+  card_id = c("total", "late"), card_title = c("Total", "Late"),
+  type = "total", dataset = "daily", date_field = "day",
+  where = "colour=blue", fields = "n", note = c("A, B", "")
+)
+datasets <- data.frame(id = 7:8, project_id = 1:2, data_url = "daily")
+rows <- legacy_card_rows(cards, 2L, datasets, 3L)
+rows$present_rules
+```
+
+```{r function-read_legacy_cards}
+#' Decode native cards stored in the existing rule tables
+#'
+#' @param rules Tables from [read_legacy_rules()] before active filtering.
+#' @return Native catalogue ordered by placement. Stops for missing pairs,
+#'   active native rows, invalid metadata or unresolved datasets.
+#' @export
+#' @filename study_rule_repository
+read_legacy_cards <- function(rules) {
+  native <- function(rows) {
+    rows[which(startsWith(rows$rule_name, "chain_v2_")), ]
+  }
+  process <- native(rules$process_rules)
+  placed <- native(rules$present_rules)
+  if (!nrow(process) || anyDuplicated(process$rule_name) ||
+      anyDuplicated(placed$rule_name) ||
+      !setequal(placed$rule_name, process$rule_name) ||
+      !isTRUE(all(tolower(trimws(process$status)) == "off")) ||
+      !isTRUE(all(process$use_custom_code == 0)) ||
+      !setequal(placed$order_id, seq_len(nrow(placed)))) {
+    stop("Check native rule names, placements, order and inactive status.")
+  }
+  placed <- placed[order(placed$order_id), ]
+  process <- process[match(placed$rule_name, process$rule_name), ]
+  settings <- c("type", "date_field", "where", "note")
+  values <- lapply(process$meta_data, function(text) {
+    if (!isTRUE(jsonlite::validate(text))) {
+      stop("Expected JSON in native card metadata.")
+    }
+    item <- jsonlite::fromJSON(text, simplifyVector = FALSE)
+    scalar <- function(x) is.character(x) && length(x) == 1L
+    if (!identical(sort(names(item)), sort(settings)) ||
+        !all(vapply(item, scalar, logical(1)))) {
+      stop("Invalid native card settings.")
+    }
+    unlist(item[settings], use.names = TRUE)
+  })
+  cards <- data.frame(
+    section = placed$page, view_id = placed$tab, view_title = placed$subpage,
+    card_id = sub("^chain_v2_", "", placed$rule_name),
+    card_title = placed$title, dataset = process$dataset,
+    fields = process$return_fields, do.call(rbind, values),
+    row.names = NULL
+  )
+  if (anyNA(cards)) stop("Incomplete native card or dataset.")
+  validate_study_cards(cards)
+}
+```
+
+```{r examples-read_legacy_cards}
+cards <- data.frame(
+  section = "Home", view_id = "counts", view_title = "Counts",
+  card_id = c("total", "late"), card_title = c("Total", "Late"),
+  type = "total", dataset = "daily", date_field = "day",
+  where = "colour=blue", fields = "n", note = c("A, B", "")
+)
+datasets <- data.frame(id = 7:8, project_id = 1:2, data_url = "daily")
+rows <- legacy_card_rows(cards, 2L, datasets, 3L)
+decoded <- rows
+decoded$process_rules$dataset <- "daily"
+decoded$process_rules$status <- "Off"
+decoded$present_rules$rule_name <- decoded$present_rules$object_name
+decoded$present_rules <- decoded$present_rules[2:1, ]
+read_legacy_cards(decoded)
+```
+
+```{r tests-read_legacy_cards}
+testthat::test_that("native cards survive legacy storage by project", {
+  cards <- data.frame(
+    section = "Home", view_id = "counts", view_title = "Counts",
+    card_id = c("total", "late"), card_title = c("Total", "Late"),
+    type = "total", dataset = "daily", date_field = "day",
+    where = "colour=blue", fields = "n", note = c("A, B", "")
+  )
+  datasets <- data.frame(id = 7:8, project_id = 1:2, data_url = "daily")
+  rows <- legacy_card_rows(cards, 2L, datasets, 3L)
+  testthat::expect_identical(rows$process_rules$dataset, c(8L, 8L))
+  testthat::expect_true(all(rows$process_rules$status == 3L))
+  decoded <- rows
+  decoded$process_rules$dataset <- "daily"
+  decoded$process_rules$status <- "Off"
+  decoded$present_rules$rule_name <- decoded$present_rules$object_name
+  decoded$present_rules <- decoded$present_rules[2:1, ]
+  testthat::expect_identical(read_legacy_cards(decoded), cards)
+  invalid <- decoded
+  invalid$process_rules$meta_data <- "invalid"
+  testthat::expect_error(read_legacy_cards(invalid), "Expected JSON")
+  invalid <- decoded
+  invalid$process_rules$status <- "On"
+  testthat::expect_error(read_legacy_cards(invalid))
+  invalid <- decoded
+  invalid$present_rules <- invalid$present_rules[1, ]
+  testthat::expect_error(read_legacy_cards(invalid))
+  testthat::expect_error(legacy_card_rows(cards, 4L, datasets, 3L))
+  cards$fields <- strrep("x", 1001)
+  testthat::expect_error(legacy_card_rows(cards, 2L, datasets, 3L))
 })
 ```

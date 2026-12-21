@@ -618,3 +618,45 @@ testthat::test_that("summarise_clinical_baseline_sites pools categorical counts 
     summarise_clinical_baseline_sites(unav)$status, "unavailable"
   )
 })
+
+testthat::test_that("known percentages retain all review actions", {
+  counts <- data.frame(
+    site_code = "01", form = "visit", field = letters[1:4], date = "2026-01-10",
+    applicable = c(1L, 20L, 20L, 3L), unresolved = c(1L, 0L, 0L, 2L),
+    present = c(1L, 20L, 18L, 2L), missing = c(0L, 0L, 2L, 1L),
+    invalid = c(0L, 0L, 0L, 1L)
+  )
+  report <- chain_quality_report(counts, "01")
+  testthat::expect_identical(report$completeness, c(
+    "100% (1 of 1)", "100% (20 of 20)", "90% (18 of 20)", "66.7% (2 of 3)"
+  ))
+  testthat::expect_identical(report$action, c(
+    "Check 1 unresolved condition", "No action", "Check 2 missing answers",
+    "Check 2 unresolved conditions. Check 1 missing answer. Check 1 invalid answer"
+  ))
+  empty <- chain_quality_report(counts, "02")
+  testthat::expect_identical(empty$action, character())
+})
+
+testthat::test_that("quality rates show the permitted denominator", {
+  counts <- data.frame(
+    site_code = c("01", "01", "02", "01", "01"), form = "visit",
+    field = letters[1:5], date = "2026-01-10",
+    applicable = c(2L, 0L, 4L, 0L, 2L), unresolved = c(0, 0, 0, 2, 0),
+    present = c(1L, 0L, 4L, 0L, NA), missing = c(1L, 0L, 0L, 0L, NA),
+    invalid = c(0L, 0L, 1L, 0L, NA)
+  )
+  report <- chain_quality_report(counts, "01")
+  testthat::expect_identical(report$field, letters[c(1, 2, 4, 5)])
+  testthat::expect_identical(report$completeness, c(
+    "50% (1 of 2)", "Not applicable", "Review required", "Missing column"
+  ))
+  testthat::expect_equal(nrow(chain_quality_report(counts, "03")), 0L)
+  testthat::expect_error(chain_quality_report(counts, NULL), "site")
+  testthat::expect_identical(report$action, c(
+    "Check 1 missing answer", "No action", "Check 2 unresolved conditions",
+    "Check the extract for this column"
+  ))
+  counts$present[1] <- 4L
+  testthat::expect_error(chain_quality_report(counts, "01"), "counts")
+})

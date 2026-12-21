@@ -191,7 +191,14 @@ chain_initialize_dashboard <- function(app_dir,
   templates <- system.file("dashboard-template", package = "chainDashboard",
                            mustWork = TRUE)
   files <- list.files(templates, recursive = TRUE, pattern = "[.]in$")
-  project <- file.path(root, study_id)
+  # Older app checkouts keep studies beside app.R.
+  studies <- file.path(root, "studies")
+  if (nzchar(Sys.readlink(studies)) && !is.na(Sys.readlink(studies))) {
+    stop("Use a local studies directory.")
+  }
+  parent <- if (dir.exists(studies)) studies else root
+  project <- file.path(parent, study_id)
+  relative <- if (dir.exists(studies)) file.path("studies", study_id) else study_id
 
   # Resolve optional dictionary before creating the folder so invalid inputs
   # never leave a partial study directory behind.
@@ -256,6 +263,7 @@ chain_initialize_dashboard <- function(app_dir,
   prefix <- gsub("-", "_", chartr("a-z", "A-Z", study_id))
   for (file in files) {
     lines <- readLines(file.path(templates, file), encoding = "UTF-8")
+    lines <- gsub("{{study_path}}", relative, lines, fixed = TRUE)
     lines <- gsub("{{id}}", study_id, lines, fixed = TRUE)
     lines <- gsub("{{prefix}}", prefix, lines, fixed = TRUE)
     target <- file.path(project, sub("[.]in$", "", file))

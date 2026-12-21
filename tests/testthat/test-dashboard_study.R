@@ -17,7 +17,9 @@ testthat::test_that("a starter checks each display field and protects edits", {
     testthat::expect_error(chain_initialize_dashboard(root, id), "study_id")
   }
 
+  dir.create(file.path(root, "studies"))
   study <- chain_initialize_dashboard(root, "trial-2", "Trial 2")
+  testthat::expect_identical(dirname(study), normalizePath(file.path(root, "studies")))
   testthat::expect_length(list.files(file.path(study, "R")), 0L)
   config <- yaml::read_yaml(file.path(study, "settings.yml"))
   testthat::expect_identical(config$title, "Trial 2")

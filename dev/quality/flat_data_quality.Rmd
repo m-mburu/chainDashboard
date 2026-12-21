@@ -2790,3 +2790,124 @@ testthat::test_that("summarise_clinical_baseline_sites pools categorical counts 
   )
 })
 ```
+
+```{r function-chain_quality_report}
+#' Show answer counts and completeness for permitted sites
+#'
+#' @param counts Field summary from chainDataPrep's chain_verify_data().
+#' @param allowed_sites Non-empty character vector of permitted site codes.
+#' @return A data.table with one row per site, date, form and field.
+#'   The completeness column shows the percentage and its counts. It
+#'   distinguishes no applicable records from unresolved conditions.
+#'   The action column lists checks for unresolved conditions, missing
+#'   answers, invalid answers and absent columns.
+#' @details A recorded value outside the allowed set remains present.
+#'   Review the invalid count separately. Missing columns have no rate.
+#' @export
+#' @filename data_quality
+chain_quality_report <- function(counts, allowed_sites) {
+  if (!is.character(allowed_sites) || !length(allowed_sites) ||
+      anyNA(allowed_sites) || any(!nzchar(trimws(allowed_sites)))) {
+    stop_quality_error("Supply the permitted site codes.")
+  }
+  columns <- c("site_code", "date", "form", "field", "applicable",
+               "present", "missing", "invalid", "unresolved")
+  if (!is.data.frame(counts) || !all(columns %in% names(counts))) {
+    stop_quality_error("Supply the verified field counts.")
+  }
+  data <- data.table::as.data.table(counts)
+  report <- data[data$site_code %in% allowed_sites, columns, with = FALSE]
+  n <- report$applicable
+  present <- report$present
+  unknown <- report$unresolved
+  absent <- is.na(present)
+  if (anyNA(n) || anyNA(unknown) || any(n < 0 | unknown < 0) ||
+      any(!absent & (is.na(report$missing) | is.na(report$invalid) |
+        present < 0 | present > n | present + report$missing != n |
+        report$invalid < 0 | report$invalid > present))) {
+    stop_quality_error("Check the field counts against the applicable records.")
+  }
+  rate <- rep("Not applicable", nrow(report))
+  rate[unknown > 0L] <- "Review required"
+  rate[absent] <- "Missing column"
+  known <- !absent & n > 0L
+  rate[known] <- sprintf("%s%% (%s of %s)",
+                         round(100 * present[known] / n[known], 1),
+                         present[known], n[known])
+  report$completeness <- rate
+
+  # A known denominator does not resolve conditions on other records.
+  add_check <- function(action, count, label) {
+    rows <- which(count > 0L)
+    if (!length(rows)) return(action)
+    number <- count[rows]
+    prefix <- ifelse(nzchar(action[rows]), ". ", "")
+    action[rows] <- paste0(
+      action[rows], prefix, "Check ", number, " ", label,
+      ifelse(number == 1L, "", "s")
+    )
+    action
+  }
+  action <- rep("", nrow(report))
+  action[absent] <- "Check the extract for this column"
+  action <- add_check(action, unknown, "unresolved condition")
+  action <- add_check(action, report$missing, "missing answer")
+  action <- add_check(action, report$invalid, "invalid answer")
+  action[!nzchar(action)] <- "No action"
+  report$action <- action
+  report
+}
+```
+
+```{r examples-chain_quality_report}
+counts <- data.frame(
+  site_code = "01", form = "visit", field = "result", date = "2026-01-10",
+  applicable = 1L, present = 1L, missing = 0L, invalid = 0L, unresolved = 1L
+)
+chain_quality_report(counts, "01")
+# The known answer is present. Check the other record for applicability.
+```
+
+```{r tests-chain_quality_report}
+testthat::test_that("known percentages retain all review actions", {
+  counts <- data.frame(
+    site_code = "01", form = "visit", field = letters[1:4], date = "2026-01-10",
+    applicable = c(1L, 20L, 20L, 3L), unresolved = c(1L, 0L, 0L, 2L),
+    present = c(1L, 20L, 18L, 2L), missing = c(0L, 0L, 2L, 1L),
+    invalid = c(0L, 0L, 0L, 1L)
+  )
+  report <- chain_quality_report(counts, "01")
+  testthat::expect_identical(report$completeness, c(
+    "100% (1 of 1)", "100% (20 of 20)", "90% (18 of 20)", "66.7% (2 of 3)"
+  ))
+  testthat::expect_identical(report$action, c(
+    "Check 1 unresolved condition", "No action", "Check 2 missing answers",
+    "Check 2 unresolved conditions. Check 1 missing answer. Check 1 invalid answer"
+  ))
+  empty <- chain_quality_report(counts, "02")
+  testthat::expect_identical(empty$action, character())
+})
+
+testthat::test_that("quality rates show the permitted denominator", {
+  counts <- data.frame(
+    site_code = c("01", "01", "02", "01", "01"), form = "visit",
+    field = letters[1:5], date = "2026-01-10",
+    applicable = c(2L, 0L, 4L, 0L, 2L), unresolved = c(0, 0, 0, 2, 0),
+    present = c(1L, 0L, 4L, 0L, NA), missing = c(1L, 0L, 0L, 0L, NA),
+    invalid = c(0L, 0L, 1L, 0L, NA)
+  )
+  report <- chain_quality_report(counts, "01")
+  testthat::expect_identical(report$field, letters[c(1, 2, 4, 5)])
+  testthat::expect_identical(report$completeness, c(
+    "50% (1 of 2)", "Not applicable", "Review required", "Missing column"
+  ))
+  testthat::expect_equal(nrow(chain_quality_report(counts, "03")), 0L)
+  testthat::expect_error(chain_quality_report(counts, NULL), "site")
+  testthat::expect_identical(report$action, c(
+    "Check 1 missing answer", "No action", "Check 2 unresolved conditions",
+    "Check the extract for this column"
+  ))
+  counts$present[1] <- 4L
+  testthat::expect_error(chain_quality_report(counts, "01"), "counts")
+})
+```

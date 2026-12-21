@@ -18,7 +18,7 @@ Use R 4.1 or later. Install the package from your local checkout with
 `R CMD INSTALL .` after installing its dependencies, or see
 [Installation](#installation) for a shared server. You also need a local
 copy of [chainShiny](https://github.com/m-mburu/chainShiny) and its app
-dependencies. Here the checkout is called `ProposedShiny`.
+dependencies. Here the checkout is called `chainShiny`.
 
 In a fresh R session, point `app_dir` to the directory containing
 `app.R` and `shared/`. Use the same lower-case study ID you chose in
@@ -27,7 +27,7 @@ In a fresh R session, point `app_dir` to the directory containing
 ``` r
 library(chainDashboard)
 
-app_dir <- path.expand("~/CHAIN/ProposedShiny")
+app_dir <- path.expand("~/CHAIN/chainShiny")
 study <- chain_initialize_dashboard(
   app_dir = app_dir,
   study_id = "newstudy",
@@ -39,25 +39,27 @@ cards$card_id
 # "daily_enrolment"
 ```
 
-The initialiser creates `ProposedShiny/newstudy/` once. It leaves the
-shared app and existing studies unchanged. On subsequent visits, use
-`study <- file.path(app_dir, "newstudy")` and run the validator again.
+The initialiser creates `chainShiny/studies/newstudy/` once. It leaves
+the shared app and existing studies unchanged. On subsequent visits, use
+`study <- file.path(app_dir, "studies", "newstudy")` and run the
+validator again.
 
-| File | What it controls |
-|----|----|
-| `README.Rmd` and `settings.yml` | Team exercise and display name |
-| `rules.csv` | Which table, date field and columns each card uses |
-| `filters.csv` | Which card fields each selector filters |
-| `R/custom-cards.R` and `R/custom-flow.R` | Optional calculations and flow diagrams |
+| File                                           | What it controls                                            |
+|------------------------------------------------|-------------------------------------------------------------|
+| `README.Rmd` and `settings.yml`                | Team exercise and display name                              |
+| `rules.csv`                                    | Which table, date field and columns each card uses          |
+| `filters.csv`                                  | Which card fields each selector filters                     |
+| `R/custom-cards.R` and `R/custom-flow.R`       | Optional calculations and flow diagrams                     |
 | `tests/example.R` and `tests/test-dashboard.R` | Synthetic counts and checks of the filters and CSV download |
 
 ## Preview the example
 
-The preview runs independently of the processing project. From a
-terminal in the ProposedShiny root, run the generated test.
+The preview uses the same daily counts as the chainDataPrep starter. The
+synthetic example runs without a processing project. From a terminal in
+the chainShiny root, run the generated test.
 
 ``` sh
-Rscript --vanilla newstudy/tests/test-dashboard.R
+Rscript --vanilla studies/newstudy/tests/test-dashboard.R
 ```
 
 Return to R and start the app. Stop it when you finish the exercise.
@@ -68,15 +70,15 @@ run_chain_dashboard("newstudy", app_dir = app_dir)
 Sys.unsetenv("NEWSTUDY_DEMO")
 ```
 
-| Site | Enrolment date | Admissions |
-|------|----------------|-----------:|
-| A    | 1 October 2026 |          2 |
-| A    | 2 October 2026 |          1 |
-| B    | 1 October 2026 |          4 |
+| Site | Enrolment date  | Admissions |
+|------|-----------------|-----------:|
+| A    | 1 December 2026 |          2 |
+| A    | 2 December 2026 |          1 |
+| B    | 1 December 2026 |          4 |
 
 The three rows represent **seven admissions**. Select site A and 1
-October. The screen and downloaded CSV should both show two admissions.
-Select site B and 2 October. An empty table means there is no row for
+December. The screen and downloaded CSV should both show two admissions.
+Select site B and 2 December. An empty table means there is no row for
 that selection. It cannot establish whether the site recorded zero
 admissions.
 
@@ -91,7 +93,7 @@ admissions.
     tables to
     `chain_validate_dashboard(study, tables = release$tables)`. Without
     tables, the validator checks the modules and catalogue only.
-3.  Use `newstudy/data/current` under the app root or set
+3.  Use `studies/newstudy/data/current` under the app root or set
     `NEWSTUDY_RELEASE_DIR` to the published directory. Set
     `NEWSTUDY_SITES` to the approved comma-separated site codes. The
     default requests all sites. Restrict access on the host.
@@ -148,17 +150,17 @@ Each topic has a flat source under `dev/`. Fusen generates grouped R and
 test files in the standard package directories. The
 [manifest](dev/config_fusen.yaml) links the two.
 
-| Flat directory | Responsibility |
-|----|----|
-| `dev/metadata/` | Compile dashboard metadata and validate study event definitions. |
-| `dev/rules/` | Normalise filters and evaluate compiled rules. |
-| `dev/events/` | Build and summarise visit worklists. |
-| `dev/study_monitoring/` | Weekly screening and study flow summaries. |
-| `dev/quality/` | Form completeness and read-only query tables. |
-| `dev/repositories/` | Read authorised project rules, query settings and provider statuses. |
-| `dev/reporting/` | Report specifications and PDF rendering. |
-| `dev/layout/` | Validate, generate and score layout candidates. |
-| `dev/usage/` | Summarise usage events collected and validated by the app. |
+| Flat directory          | Responsibility                                                       |
+|-------------------------|----------------------------------------------------------------------|
+| `dev/metadata/`         | Compile dashboard metadata and validate study event definitions.     |
+| `dev/rules/`            | Normalise filters and evaluate compiled rules.                       |
+| `dev/events/`           | Build and summarise visit worklists.                                 |
+| `dev/study_monitoring/` | Weekly screening and study flow summaries.                           |
+| `dev/quality/`          | Form completeness and read-only query tables.                        |
+| `dev/repositories/`     | Read authorised project rules, query settings and provider statuses. |
+| `dev/reporting/`        | Report specifications and PDF rendering.                             |
+| `dev/layout/`           | Validate, generate and score layout candidates.                      |
+| `dev/usage/`            | Summarise usage events collected and validated by the app.           |
 
 Dashboard compilation, rule evaluation, report preparation and PDF/CSV
 export, enrolment summaries, visit worklists, weekly screening, study

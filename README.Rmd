@@ -23,7 +23,7 @@ Use R 4.1 or later. Install the package from your local checkout with
 `R CMD INSTALL .` after installing its dependencies, or see
 [Installation](#installation) for a shared server. You also need a local
 copy of [chainShiny](https://github.com/m-mburu/chainShiny) and its app
-dependencies. Here the checkout is called `ProposedShiny`.
+dependencies. Here the checkout is called `chainShiny`.
 
 In a fresh R session, point `app_dir` to the directory containing `app.R`
 and `shared/`. Use the same lower-case study ID you chose in
@@ -32,7 +32,7 @@ and `shared/`. Use the same lower-case study ID you chose in
 ```{r initialise-dashboard, eval = FALSE}
 library(chainDashboard)
 
-app_dir <- path.expand("~/CHAIN/ProposedShiny")
+app_dir <- path.expand("~/CHAIN/chainShiny")
 study <- chain_initialize_dashboard(
   app_dir = app_dir,
   study_id = "newstudy",
@@ -44,9 +44,9 @@ cards$card_id
 # "daily_enrolment"
 ```
 
-The initialiser creates `ProposedShiny/newstudy/` once. It leaves the
+The initialiser creates `chainShiny/studies/newstudy/` once. It leaves the
 shared app and existing studies unchanged. On subsequent visits, use
-`study <- file.path(app_dir, "newstudy")` and run the validator again.
+`study <- file.path(app_dir, "studies", "newstudy")` and run the validator again.
 
 | File | What it controls |
 | --- | --- |
@@ -58,11 +58,12 @@ shared app and existing studies unchanged. On subsequent visits, use
 
 ## Preview the example
 
-The preview runs independently of the processing project. From a terminal
-in the ProposedShiny root, run the generated test.
+The preview uses the same daily counts as the chainDataPrep starter.
+The synthetic example runs without a processing project. From a terminal
+in the chainShiny root, run the generated test.
 
 ```sh
-Rscript --vanilla newstudy/tests/test-dashboard.R
+Rscript --vanilla studies/newstudy/tests/test-dashboard.R
 ```
 
 Return to R and start the app. Stop it when you finish the exercise.
@@ -75,13 +76,13 @@ Sys.unsetenv("NEWSTUDY_DEMO")
 
 | Site | Enrolment date | Admissions |
 | --- | --- | ---: |
-| A | 1 October 2026 | 2 |
-| A | 2 October 2026 | 1 |
-| B | 1 October 2026 | 4 |
+| A | 1 December 2026 | 2 |
+| A | 2 December 2026 | 1 |
+| B | 1 December 2026 | 4 |
 
-The three rows represent **seven admissions**. Select site A and 1 October.
+The three rows represent **seven admissions**. Select site A and 1 December.
 The screen and downloaded CSV should both show two admissions. Select site B
-and 2 October. An empty table means there is no row for that selection.
+and 2 December. An empty table means there is no row for that selection.
 It cannot establish whether the site recorded zero admissions.
 
 ## Connect a published release
@@ -93,7 +94,7 @@ It cannot establish whether the site recorded zero admissions.
    To check the actual columns, pass the authorised release tables to
    `chain_validate_dashboard(study, tables = release$tables)`. Without
    tables, the validator checks the modules and catalogue only.
-3. Use `newstudy/data/current` under the app root or set
+3. Use `studies/newstudy/data/current` under the app root or set
    `NEWSTUDY_RELEASE_DIR` to the published directory. Set `NEWSTUDY_SITES`
    to the approved comma-separated site codes. The default requests all
    sites. Restrict access on the host.

@@ -32,7 +32,9 @@ testthat::test_that("run_chain_dashboard validates study_name, app_dir, host and
     "between 1 and 65535"
   )
   unlink(file.path(root, "neokpn", "R", "study.R"))
-  writeLines("title: NeoKPN", file.path(root, "neokpn", "settings.yml"))
+  dir.create(file.path(root, "studies", "neokpn"), recursive = TRUE)
+  writeLines("title: NeoKPN",
+             file.path(root, "studies", "neokpn", "settings.yml"))
   testthat::expect_error(
     run_chain_dashboard("neokpn", app_dir = root, port = 99999L),
     "between 1 and 65535"

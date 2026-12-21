@@ -25,19 +25,19 @@ The shared loader applies site and date limits before study filters.
 The screen and CSV use the same rows. Add `R/custom-cards.R` only for
 additional calculations and `R/custom-flow.R` for a study diagram.
 
-## Try it from the ProposedShiny root
+## Try it from the chainShiny root
 
 Install the updated chainDashboard and the shared app dependencies first.
 Run the test in its own session.
 
 ```sh
-Rscript --vanilla {{id}}/tests/test-dashboard.R
+Rscript --vanilla {{study_path}}/tests/test-dashboard.R
 ```
 
 In R, start a local preview with synthetic data.
 
 ```r
-chainDashboard::chain_validate_dashboard("{{id}}")
+chainDashboard::chain_validate_dashboard("{{study_path}}")
 Sys.setenv({{prefix}}_DEMO = "true")
 chainDashboard::run_chain_dashboard("{{id}}", app_dir = ".")
 ```
@@ -55,9 +55,9 @@ Run this once from the application root. Reuse the enrolment view and show
 just the site and admission count. The date filter still applies.
 
 ```r
-source("{{id}}/tests/example.R")
+source("{{study_path}}/tests/example.R")
 cards <- chainDashboard::chain_add_dashboard_card(
-  study_dir = "{{id}}",
+  study_dir = "{{study_path}}",
   section = "Home",
   view_id = "enrolment",
   card_id = "site_counts",
@@ -91,7 +91,7 @@ IDs. For a live study supply the authorised release tables.
 ## Connect a published release
 
 The release must identify the study as `{{id}}`. The default location is
-`{{id}}/data/current`. Set `{{prefix}}_RELEASE_DIR` to override it.
+`{{study_path}}/data/current`. Set `{{prefix}}_RELEASE_DIR` to override it.
 Use chainDataPrep for release reading. The dashboard never prepares records.
 Set `{{prefix}}_SITES` to the approved comma-separated site codes before
 launch. The default `all` requests every site. Enforce access on the host.

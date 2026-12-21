@@ -60,3 +60,72 @@ testthat::test_that("the database stores complete catalogues per project", {
   testthat::expect_identical(read_study_rules_db(connection, "study_b")$rules,
     imported)
 })
+
+testthat::test_that("legacy summaries use reviewed fields and stable IDs", {
+  reviewed <- data.frame(
+    section = "Lab", view_id = "reports", view_title = "Reports",
+    card_id = "counts", card_title = "Counts", type = "table",
+    dataset = "totals", date_field = "day", where = "",
+    fields = "site=site|n=n", note = ""
+  )
+  rules <- list(
+    process_rules = data.frame(
+      id = 1L, rule_name = "counts", dataset = "totals", status = "On",
+      rule_type = "summary", return_fields = "n, site", use_custom_code = 0L,
+      target_variable = "", action = "", output = "", meta_data = "",
+      code_chunk = ""
+    ),
+    present_rules = data.frame(
+      page = "Lab", subpage = "", tab = "Reports", rule_name = "counts",
+      title = "Updated", ui_type = "DataTable", action = "", output = NA,
+      return_fields = "", meta_data = ""
+    ),
+    process_details = data.frame(rule_id = integer(), rule_type = character())
+  )
+  result <- legacy_table_cards(rules, reviewed)
+  testthat::expect_identical(result$card_title, "Updated")
+  testthat::expect_identical(result$fields, "n=n|site=site")
+  testthat::expect_identical(result$card_id, "counts")
+  for (change in list(
+    list(status = "off"), list(use_custom_code = 1L),
+    list(dataset = "another"), list(return_fields = "site,private"),
+    list(return_fields = "n,n"), list(action = "count")
+  )) {
+    invalid <- rules
+    invalid$process_rules[names(change)] <- change
+    testthat::expect_error(legacy_table_cards(invalid, reviewed))
+  }
+  rules$process_details <- data.frame(rule_id = 1L, rule_type = "filter")
+  testthat::expect_error(legacy_table_cards(rules, reviewed))
+})
+
+testthat::test_that("native cards survive legacy storage by project", {
+  cards <- data.frame(
+    section = "Home", view_id = "counts", view_title = "Counts",
+    card_id = c("total", "late"), card_title = c("Total", "Late"),
+    type = "total", dataset = "daily", date_field = "day",
+    where = "colour=blue", fields = "n", note = c("A, B", "")
+  )
+  datasets <- data.frame(id = 7:8, project_id = 1:2, data_url = "daily")
+  rows <- legacy_card_rows(cards, 2L, datasets, 3L)
+  testthat::expect_identical(rows$process_rules$dataset, c(8L, 8L))
+  testthat::expect_true(all(rows$process_rules$status == 3L))
+  decoded <- rows
+  decoded$process_rules$dataset <- "daily"
+  decoded$process_rules$status <- "Off"
+  decoded$present_rules$rule_name <- decoded$present_rules$object_name
+  decoded$present_rules <- decoded$present_rules[2:1, ]
+  testthat::expect_identical(read_legacy_cards(decoded), cards)
+  invalid <- decoded
+  invalid$process_rules$meta_data <- "invalid"
+  testthat::expect_error(read_legacy_cards(invalid), "Expected JSON")
+  invalid <- decoded
+  invalid$process_rules$status <- "On"
+  testthat::expect_error(read_legacy_cards(invalid))
+  invalid <- decoded
+  invalid$present_rules <- invalid$present_rules[1, ]
+  testthat::expect_error(read_legacy_cards(invalid))
+  testthat::expect_error(legacy_card_rows(cards, 4L, datasets, 3L))
+  cards$fields <- strrep("x", 1001)
+  testthat::expect_error(legacy_card_rows(cards, 2L, datasets, 3L))
+})
