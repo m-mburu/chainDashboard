@@ -112,6 +112,26 @@ fill_enrolment_grid <- function(daily, sites, period_start, period_end) {
   merged
 }
 
+#' Check the start and end of a monitoring period
+#' @param reporting_period A list with the start and end dates.
+#' @return A list with the checked start and end dates.
+#'
+#' @noRd
+monitoring_period_dates <- function(reporting_period) {
+  if (!is.list(reporting_period) || is.data.frame(reporting_period)) {
+    stop_monitoring_error("Supply a reporting period list.")
+  }
+  start_date <- reporting_period[["start_date"]]
+  end_date <- reporting_period[["end_date"]]
+  if (!inherits(start_date, "Date") || !inherits(end_date, "Date") ||
+      length(start_date) != 1L || length(end_date) != 1L ||
+      !is.finite(start_date) || !is.finite(end_date) ||
+      start_date > end_date) {
+    stop_monitoring_error("The reporting period needs two ordered Dates.")
+  }
+  list(start_date = start_date, end_date = end_date)
+}
+
 utils::globalVariables(c(
   ".", ".N", ":=", "consented", "date_enrol", "eligible", "eligible_denominator",
   "enrolled", "enrolment_date", "enrolment_rate", "month",
@@ -467,17 +487,9 @@ summarise_enrolments <- function(records, reporting_period, site_month = NULL) {
       any(!is.na(enrolment_dates) & !is.finite(enrolment_dates))) {
     stop_monitoring_error("Enrolment dates must be Date values.")
   }
-  if (!is.list(reporting_period) || is.data.frame(reporting_period)) {
-    stop_monitoring_error("Supply a reporting period list.")
-  }
-  start_date <- reporting_period[["start_date"]]
-  end_date <- reporting_period[["end_date"]]
-  if (!inherits(start_date, "Date") || !inherits(end_date, "Date") ||
-      length(start_date) != 1L || length(end_date) != 1L ||
-      !is.finite(start_date) || !is.finite(end_date) ||
-      start_date > end_date) {
-    stop_monitoring_error("The reporting period needs two ordered Dates.")
-  }
+  dates <- monitoring_period_dates(reporting_period)
+  start_date <- dates$start_date
+  end_date <- dates$end_date
   requested_sites <- reporting_period[["sites"]]
   if (!is.null(requested_sites) &&
       (!is.character(requested_sites) || anyNA(requested_sites) ||
@@ -1305,17 +1317,9 @@ summarise_weekly_screening <- function(
     stop_monitoring_error("Screening dates must be Date values.")
   }
 
-  if (!is.list(reporting_period) || is.data.frame(reporting_period)) {
-    stop_monitoring_error("Supply a reporting period list.")
-  }
-  start_date <- reporting_period[["start_date"]]
-  end_date <- reporting_period[["end_date"]]
-  if (!inherits(start_date, "Date") || !inherits(end_date, "Date") ||
-      length(start_date) != 1L || length(end_date) != 1L ||
-      !is.finite(start_date) || !is.finite(end_date) ||
-      start_date > end_date) {
-    stop_monitoring_error("The reporting period needs two ordered Dates.")
-  }
+  dates <- monitoring_period_dates(reporting_period)
+  start_date <- dates$start_date
+  end_date <- dates$end_date
   week_start <- reporting_period[["week_start"]]
   if (is.null(week_start)) {
     week_start <- "Monday"

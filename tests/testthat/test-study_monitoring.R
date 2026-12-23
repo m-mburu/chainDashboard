@@ -344,6 +344,39 @@ testthat::test_that("study flow separates reached, assessed and unknown", {
   )
 })
 
+testthat::test_that("both monitoring summaries check the reporting dates", {
+  dates <- as.Date(c("2026-11-06", "2026-11-07"))
+  records <- data.frame(
+    record_id = c("r1", "r2"), site_id = "site_a",
+    screening_date = dates, enrolment_date = dates,
+    eligible = TRUE, consented = TRUE, enrolled = TRUE
+  )
+  single_day <- list(start_date = dates[1L], end_date = dates[1L])
+
+  screening <- summarise_weekly_screening(records, single_day)
+  enrolments <- summarise_enrolments(records, single_day)
+  testthat::expect_identical(screening$screened, 1L)
+  testthat::expect_identical(enrolments$value$enrolled, 1L)
+
+  invalid_periods <- list(
+    list(start_date = dates[1L]),
+    list(start_date = dates[1L], end_date = as.Date(NA)),
+    list(start_date = dates[2L], end_date = dates[1L])
+  )
+  for (period in invalid_periods) {
+    testthat::expect_error(
+      summarise_weekly_screening(records, period),
+      "The reporting period needs two ordered Dates.",
+      class = "chain_monitoring_error"
+    )
+    testthat::expect_error(
+      summarise_enrolments(records, period),
+      "The reporting period needs two ordered Dates.",
+      class = "chain_monitoring_error"
+    )
+  }
+})
+
 testthat::test_that("enrolment summaries name both denominators", {
   records <- data.frame(
     record_id = c("r1", "r2", "r3", "r4", "r5"),

@@ -866,6 +866,25 @@ quality_key_table <- function(data, keys, argument,
   data.table::as.data.table(key_data)
 }
 
+#' Keep the permitted site rows before pooling a summary
+#'
+#' @param rows Validated data.table with a site_code column.
+#' @param sites Permitted site codes. NULL keeps all available site rows.
+#'   An empty vector keeps no rows.
+#' @return The matching rows in their original order. Excludes missing or
+#'   blank site codes and stored `Total` rows. Preserves the input column types.
+#' @noRd
+#'
+quality_summary_site_rows <- function(rows, sites) {
+  codes <- as.character(rows[["site_code"]])
+  keep <- !is.na(codes) & nzchar(trimws(codes)) & codes != "Total"
+  if (!is.null(sites)) {
+    keep <- keep & codes %in% as.character(sites)
+  }
+  indices <- which(keep)
+  rows[indices]
+}
+
 #' Signal invalid data quality inputs
 #'
 #' @param message A description of the invalid input without record values.
@@ -917,13 +936,7 @@ summarise_clinical_baseline_sites <- function(baseline_summary, sites = NULL) {
     ))
   }
 
-  dt <- dt[
-    !is.na(site_code) & nzchar(trimws(as.character(site_code))) &
-      site_code != "Total"
-  ]
-  if (!is.null(sites)) {
-    dt <- dt[site_code %in% as.character(sites)]
-  }
+  dt <- quality_summary_site_rows(dt, sites)
   if (nrow(dt) == 0L) {
     return(data.table::data.table(
       characteristic = character(),
@@ -1150,13 +1163,7 @@ summarise_followup_sites <- function(followup_summary, sites = NULL) {
     ))
   }
 
-  dt <- dt[
-    !is.na(site_code) & nzchar(trimws(as.character(site_code))) &
-      site_code != "Total"
-  ]
-  if (!is.null(sites)) {
-    dt <- dt[site_code %in% as.character(sites)]
-  }
+  dt <- quality_summary_site_rows(dt, sites)
   if (nrow(dt) == 0L) {
     return(data.table::data.table(
       site_code = character(), visit_name = character(),
@@ -1253,13 +1260,7 @@ summarise_form_completeness_sites <- function(form_completeness,
     dt[, cohort := "neonatal"]
   }
 
-  dt <- dt[
-    !is.na(site_code) & nzchar(trimws(as.character(site_code))) &
-      site_code != "Total"
-  ]
-  if (!is.null(sites)) {
-    dt <- dt[site_code %in% as.character(sites)]
-  }
+  dt <- quality_summary_site_rows(dt, sites)
   if (nrow(dt) == 0L) {
     return(dt)
   }
@@ -1387,13 +1388,7 @@ summarise_lab_activity_sites <- function(specimen_totals, sites = NULL) {
     ))
   }
 
-  dt <- dt[
-    !is.na(site_code) & nzchar(trimws(as.character(site_code))) &
-      site_code != "Total"
-  ]
-  if (!is.null(sites)) {
-    dt <- dt[site_code %in% as.character(sites)]
-  }
+  dt <- quality_summary_site_rows(dt, sites)
   if (nrow(dt) == 0L) {
     return(data.table::data.table(
       site_code = character(),
@@ -1800,13 +1795,7 @@ summarise_sample_reconciliation_sites <- function(completeness_summary,
     ))
   }
 
-  dt <- dt[
-    !is.na(site_code) & nzchar(trimws(as.character(site_code))) &
-      site_code != "Total"
-  ]
-  if (!is.null(sites)) {
-    dt <- dt[site_code %in% as.character(sites)]
-  }
+  dt <- quality_summary_site_rows(dt, sites)
   if (nrow(dt) == 0L) {
     return(data.table::data.table(
       site_code = character(),
@@ -1931,13 +1920,7 @@ summarise_screening_flow_sites <- function(screening_flow, sites = NULL) {
     ))
   }
 
-  dt <- dt[
-    !is.na(site_code) & nzchar(trimws(as.character(site_code))) &
-      site_code != "Total"
-  ]
-  if (!is.null(sites)) {
-    dt <- dt[site_code %in% as.character(sites)]
-  }
+  dt <- quality_summary_site_rows(dt, sites)
   if (nrow(dt) == 0L) {
     return(data.table::data.table(
       site_code = character(),

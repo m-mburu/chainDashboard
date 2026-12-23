@@ -246,7 +246,9 @@ chain_initialize_dashboard <- function(app_dir,
     )
   )
   if (!is.null(resolved_dict)) {
-    dict_settings <- .build_dictionary_dashboard_settings(resolved_dict)
+    # Use one field selection for both the starter cards and their controls.
+    fields <- .dashboard_dictionary_fields(resolved_dict$fields)
+    dict_settings <- .build_dictionary_dashboard_settings(resolved_dict, fields)
     settings$dashboard <- utils::modifyList(settings$dashboard, dict_settings)
     meta_obj <- list(
       metadata = resolved_dict$metadata,
@@ -275,7 +277,7 @@ chain_initialize_dashboard <- function(app_dir,
   }
 
   if (!is.null(resolved_dict)) {
-    extra_cards <- .dictionary_starter_cards(resolved_dict)
+    extra_cards <- .dictionary_starter_cards(fields)
     if (nrow(extra_cards) > 0L) {
       rules_path <- file.path(project, "rules.csv")
       base_rules <- read_study_rules_csv(rules_path)
@@ -300,37 +302,11 @@ chain_initialize_dashboard <- function(app_dir,
 #' Adds Numeric, Categorical, Checkbox, and Completeness/Query cards only when
 #' matching non-identifier fields exist in the dictionary.
 #'
-#' @param dictionary Prepared `chain_dictionary` or list with `fields`.
+#' @param fields Fields selected by `.dashboard_dictionary_fields()`.
 #' @return A `data.frame` of rules matching the 11-column `rules.csv` schema.
 #' @noRd
 #'
-.dictionary_starter_cards <- function(dictionary) {
-  canonical_type <- NULL
-  fdt <- data.table::copy(data.table::as.data.table(dictionary$fields))
-  if (!"canonical_type" %in% names(fdt)) {
-    ft <- tolower(trimws(as.character(fdt$field_type)))
-    vt <- if ("text_validation_type" %in% names(fdt)) {
-      tolower(trimws(as.character(fdt$text_validation_type)))
-    } else {
-      rep("", nrow(fdt))
-    }
-    fdt[, canonical_type := data.table::fcase(
-      ft %in% c("radio", "dropdown", "yesno", "truefalse"), "categorical",
-      ft == "checkbox", "checkbox",
-      ft == "calc", "calculated",
-      ft == "descriptive", "display",
-      ft == "slider" | (ft == "text" & grepl("^(integer|number)", vt)),
-      "numeric",
-      default = "text"
-    )]
-  }
-  if ("identifier" %in% names(fdt)) {
-    is_phi <- tolower(trimws(as.character(fdt$identifier))) %in%
-      c("y", "yes", "true", "1")
-    fdt <- fdt[!is_phi]
-  }
-  fdt <- fdt[canonical_type != "display"]
-
+.dictionary_starter_cards <- function(fields) {
   mk <- function(section, view_id, view_title, card_id, card_title, type,
                  dataset, fields = "", note = "") {
     data.frame(
@@ -342,10 +318,10 @@ chain_initialize_dashboard <- function(app_dir,
   }
 
   cards <- list()
-  has_req <- ("required" %in% names(fdt) && any(isTRUE(fdt$required) |
-                                                  fdt$required %in% TRUE)) ||
-    ("required_field" %in% names(fdt) &&
-       any(tolower(trimws(as.character(fdt$required_field))) == "y"))
+  has_req <- ("required" %in% names(fields) && any(isTRUE(fields$required) |
+                                                  fields$required %in% TRUE)) ||
+    ("required_field" %in% names(fields) &&
+       any(tolower(trimws(as.character(fields$required_field))) == "y"))
   if (has_req) {
     cards[[length(cards) + 1L]] <- mk(
       "Clinical Reports|Form completeness", "clinical_completeness",
@@ -365,7 +341,7 @@ chain_initialize_dashboard <- function(app_dir,
     )
   }
 
-  if (any(fdt$canonical_type == "numeric")) {
+  if (any(fields$canonical_type == "numeric")) {
     cards[[length(cards) + 1L]] <- mk(
       "Visualisations|Numeric Variables", "codebook_numeric",
       "Numeric Variables", "codebook_num_hist_plot",
@@ -380,7 +356,7 @@ chain_initialize_dashboard <- function(app_dir,
     )
   }
 
-  if (any(fdt$canonical_type == "categorical")) {
+  if (any(fields$canonical_type == "categorical")) {
     cards[[length(cards) + 1L]] <- mk(
       "Visualisations|Categorical Variables", "codebook_categorical",
       "Categorical Variables", "codebook_cat_bar_plot",
@@ -395,7 +371,7 @@ chain_initialize_dashboard <- function(app_dir,
     )
   }
 
-  if (any(fdt$canonical_type == "checkbox")) {
+  if (any(fields$canonical_type == "checkbox")) {
     cards[[length(cards) + 1L]] <- mk(
       "Visualisations|Checkbox Variables", "codebook_checkbox",
       "Checkbox Variables", "codebook_cb_overall_plot",

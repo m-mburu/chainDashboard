@@ -428,6 +428,33 @@ testthat::test_that("measure_states, summarise_clinical_sign and summarise_categ
   testthat::expect_identical(cat_dt$denominator_n, c(3L, 3L))
 })
 
+# Use the original two-site fixtures so each test still checks its own
+# pooled denominator independently.
+check_quality_site_scope <- function(summarise, rows) {
+  sites <- c("Kilifi", "Mbagathi")
+  clean <- rows[rows$site_code %in% sites]
+  invalid_codes <- c("Total", "", " \t", NA_character_)
+  invalid <- data.table::copy(clean[rep(1L, length(invalid_codes))])
+  invalid$site_code <- invalid_codes
+  mixed <- data.table::rbindlist(list(rows, invalid))
+  original <- data.table::copy(mixed)
+
+  testthat::expect_identical(summarise(mixed), summarise(clean))
+  testthat::expect_identical(
+    summarise(mixed, sites = c(rev(sites), sites[1L], invalid_codes)),
+    summarise(clean)
+  )
+  testthat::expect_identical(
+    summarise(mixed, sites = sites[1L]),
+    summarise(clean[clean$site_code == sites[1L]])
+  )
+  empty <- summarise(mixed, sites = character())
+  testthat::expect_identical(nrow(empty), 0L)
+  testthat::expect_identical(empty, summarise(clean[0L]))
+  testthat::expect_identical(summarise(mixed, sites = invalid_codes), empty)
+  testthat::expect_identical(mixed, original)
+}
+
 testthat::test_that("summarise_form_completeness_sites pools counts without averaging rates", {
   fc <- data.table::data.table(
     site_code = c("Kilifi", "Mbagathi", "Total"),
@@ -447,6 +474,7 @@ testthat::test_that("summarise_form_completeness_sites pools counts without aver
   )
 
   # Pooled percentage is (10 + 15) / (10 + 30) = 62.5%, not mean(100, 50) = 75%.
+  check_quality_site_scope(summarise_form_completeness_sites, fc)
   pooled <- summarise_form_completeness_sites(fc)
   testthat::expect_identical(pooled$site_code, c("Kilifi", "Mbagathi", "Total"))
   testthat::expect_identical(pooled[site_code == "Total", expected_due_n], 40L)
@@ -482,6 +510,7 @@ testthat::test_that("summarise_lab_activity_sites pools counts without averaging
     rejected_n = c(0L, 10L)
   )
   # Pooled rejected_pct is 10 / 40 = 25.0%, not mean(0, 33.3) = 16.7%.
+  check_quality_site_scope(summarise_lab_activity_sites, sp)
   pooled <- summarise_lab_activity_sites(sp)
   testthat::expect_identical(pooled$site_code, c("Kilifi", "Mbagathi", "Total"))
   testthat::expect_identical(pooled[site_code == "Total", total_specimens_n], 40L)
@@ -512,6 +541,7 @@ testthat::test_that("summarise_sample_reconciliation_sites pools counts without 
     source_status = c("available", "available")
   )
   # Pooled collected_pct is 25 / 40 = 62.5%; received_pct is 20 / 40 = 50.0%.
+  check_quality_site_scope(summarise_sample_reconciliation_sites, sc)
   pooled <- summarise_sample_reconciliation_sites(sc)
   testthat::expect_identical(pooled$site_code, c("Kilifi", "Mbagathi", "Total"))
   testthat::expect_equal(pooled[site_code == "Total", collected_pct], 62.5)
@@ -546,6 +576,7 @@ testthat::test_that("summarise_screening_flow_sites pools counts without averagi
   )
   # Pooled eligible_percent = 20 / 40 = 50.0% (not mean(100, 33.3) = 66.7%).
   # Pooled enrolled_percent = 10 / 20 = 50.0% (not mean(80, 20) = 50%).
+  check_quality_site_scope(summarise_screening_flow_sites, sf)
   pooled <- summarise_screening_flow_sites(sf)
   testthat::expect_identical(pooled$site_code, c("Kilifi", "Mbagathi", "Total"))
   testthat::expect_equal(pooled[site_code == "Total", eligible_percent], 50.0)
@@ -576,6 +607,7 @@ testthat::test_that("summarise_followup_sites pools counts without averaging rat
     status = c("available", "available")
   )
   # Pooled completion_pct = 25 / 40 = 62.5%, not mean(100, 50) = 75.0%.
+  check_quality_site_scope(summarise_followup_sites, fu)
   pooled <- summarise_followup_sites(fu)
   testthat::expect_identical(pooled$site_code, c("Kilifi", "Mbagathi", "Total"))
   testthat::expect_equal(pooled[site_code == "Total", completion_pct], 62.5)
@@ -601,6 +633,7 @@ testthat::test_that("summarise_clinical_baseline_sites pools categorical counts 
     summary_text = c("10 (100%)", "15 (50%)", "3000 (2800 - 3200)", "2900 (2600 - 3100)")
   )
   # Pooled Female = 25 / 40 = 62.5%, never mean(100, 50) = 75%.
+  check_quality_site_scope(summarise_clinical_baseline_sites, bs)
   pooled <- summarise_clinical_baseline_sites(bs)
   testthat::expect_true("Overall" %in% names(pooled))
   testthat::expect_identical(pooled[level == "Female", Overall], "25 (62.5%)")

@@ -43,6 +43,30 @@ stop_monitoring_error <- function(message) {
 }
 ```
 
+## monitoring_period_dates
+
+```{r function-monitoring_period_dates}
+#' Check the start and end of a monitoring period
+#' @param reporting_period A list with the start and end dates.
+#' @return A list with the checked start and end dates.
+#' @filename study_monitoring
+#' @noRd
+monitoring_period_dates <- function(reporting_period) {
+  if (!is.list(reporting_period) || is.data.frame(reporting_period)) {
+    stop_monitoring_error("Supply a reporting period list.")
+  }
+  start_date <- reporting_period[["start_date"]]
+  end_date <- reporting_period[["end_date"]]
+  if (!inherits(start_date, "Date") || !inherits(end_date, "Date") ||
+      length(start_date) != 1L || length(end_date) != 1L ||
+      !is.finite(start_date) || !is.finite(end_date) ||
+      start_date > end_date) {
+    stop_monitoring_error("The reporting period needs two ordered Dates.")
+  }
+  list(start_date = start_date, end_date = end_date)
+}
+```
+
 ## summarise_weekly_screening
 
 ```{r function-summarise_weekly_screening}
@@ -189,17 +213,9 @@ summarise_weekly_screening <- function(
     stop_monitoring_error("Screening dates must be Date values.")
   }
 
-  if (!is.list(reporting_period) || is.data.frame(reporting_period)) {
-    stop_monitoring_error("Supply a reporting period list.")
-  }
-  start_date <- reporting_period[["start_date"]]
-  end_date <- reporting_period[["end_date"]]
-  if (!inherits(start_date, "Date") || !inherits(end_date, "Date") ||
-      length(start_date) != 1L || length(end_date) != 1L ||
-      !is.finite(start_date) || !is.finite(end_date) ||
-      start_date > end_date) {
-    stop_monitoring_error("The reporting period needs two ordered Dates.")
-  }
+  dates <- monitoring_period_dates(reporting_period)
+  start_date <- dates$start_date
+  end_date <- dates$end_date
   week_start <- reporting_period[["week_start"]]
   if (is.null(week_start)) {
     week_start <- "Monday"
@@ -965,17 +981,9 @@ summarise_enrolments <- function(records, reporting_period, site_month = NULL) {
       any(!is.na(enrolment_dates) & !is.finite(enrolment_dates))) {
     stop_monitoring_error("Enrolment dates must be Date values.")
   }
-  if (!is.list(reporting_period) || is.data.frame(reporting_period)) {
-    stop_monitoring_error("Supply a reporting period list.")
-  }
-  start_date <- reporting_period[["start_date"]]
-  end_date <- reporting_period[["end_date"]]
-  if (!inherits(start_date, "Date") || !inherits(end_date, "Date") ||
-      length(start_date) != 1L || length(end_date) != 1L ||
-      !is.finite(start_date) || !is.finite(end_date) ||
-      start_date > end_date) {
-    stop_monitoring_error("The reporting period needs two ordered Dates.")
-  }
+  dates <- monitoring_period_dates(reporting_period)
+  start_date <- dates$start_date
+  end_date <- dates$end_date
   requested_sites <- reporting_period[["sites"]]
   if (!is.null(requested_sites) &&
       (!is.character(requested_sites) || anyNA(requested_sites) ||
@@ -1108,6 +1116,39 @@ within-site totals while `pooled_period_enrolled` repeats the cohort total of
 what lets the KPI, chart and CSV agree.
 
 ```{r tests-summarise_enrolments}
+testthat::test_that("both monitoring summaries check the reporting dates", {
+  dates <- as.Date(c("2026-11-06", "2026-11-07"))
+  records <- data.frame(
+    record_id = c("r1", "r2"), site_id = "site_a",
+    screening_date = dates, enrolment_date = dates,
+    eligible = TRUE, consented = TRUE, enrolled = TRUE
+  )
+  single_day <- list(start_date = dates[1L], end_date = dates[1L])
+
+  screening <- summarise_weekly_screening(records, single_day)
+  enrolments <- summarise_enrolments(records, single_day)
+  testthat::expect_identical(screening$screened, 1L)
+  testthat::expect_identical(enrolments$value$enrolled, 1L)
+
+  invalid_periods <- list(
+    list(start_date = dates[1L]),
+    list(start_date = dates[1L], end_date = as.Date(NA)),
+    list(start_date = dates[2L], end_date = dates[1L])
+  )
+  for (period in invalid_periods) {
+    testthat::expect_error(
+      summarise_weekly_screening(records, period),
+      "The reporting period needs two ordered Dates.",
+      class = "chain_monitoring_error"
+    )
+    testthat::expect_error(
+      summarise_enrolments(records, period),
+      "The reporting period needs two ordered Dates.",
+      class = "chain_monitoring_error"
+    )
+  }
+})
+
 testthat::test_that("enrolment summaries name both denominators", {
   records <- data.frame(
     record_id = c("r1", "r2", "r3", "r4", "r5"),

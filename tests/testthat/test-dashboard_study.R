@@ -110,6 +110,63 @@ testthat::test_that("a starter checks each display field and protects edits", {
   testthat::expect_identical(d_cfg$dashboard$default_form, "enrol")
   testthat::expect_identical(d_cfg$dashboard$clinical_bounds$bw, c(300, 6500))
   testthat::expect_false("name_phi" %in% unlist(d_cfg$dashboard$split_choices))
+
+  fields <- data.table::data.table(
+    variable_field_name = c("identifier", "instructions", "weight", "signs"),
+    form_name = c("private", "instructions", "admission", "admission"),
+    field_type = c("radio", "descriptive", "text", "checkbox"),
+    field_label = c("Record ID", "Instructions", "Weight (g)", "Signs"),
+    text_validation_type = c("", "", "integer", ""),
+    validation_min = c("", "", "300", ""),
+    validation_max = c("", "", "6500", ""),
+    required = c(TRUE, TRUE, FALSE, FALSE),
+    identifier = c(" Yes ", "", "", "")
+  )
+  counts <- data.frame(
+    site_code = "A", date_enrol = as.Date("2026-12-01"), enrolled_n = 2L
+  )
+  source_catalogue <- list(enrolment_by_site_day = counts)
+  review <- suggest_study_rules(
+    source_catalogue = source_catalogue, study_id = "fixture"
+  )
+  review$modules$decision[review$modules$module == "enrolment"] <- "Use"
+
+  for (version in c("older", "prepared")) {
+    candidate <- data.table::copy(fields)
+    if (version == "prepared") {
+      # Classify weight as numeric even when the older metadata says text.
+      candidate[, text_validation_type := ""]
+      candidate[, canonical_type := c("categorical", "display", "numeric",
+                                     "checkbox")]
+    }
+    original <- data.table::copy(candidate)
+    dictionary <- list(fields = candidate)
+    study_dir <- chain_initialize_dashboard(
+      root, paste0("study_", version), dictionary = dictionary
+    )
+    rules <- read_study_rules_csv(file.path(study_dir, "rules.csv"))
+    codebook <- rules$card_id[startsWith(rules$card_id, "codebook_")]
+    testthat::expect_setequal(codebook, c(
+      "codebook_num_hist_plot", "codebook_num_summary_table",
+      "codebook_cb_overall_plot", "codebook_cb_summary_table"
+    ))
+    testthat::expect_false("clinical_form_completeness_card" %in% rules$card_id)
+
+    starter <- yaml::read_yaml(file.path(study_dir, "settings.yml"))$dashboard
+    draft <- write_study_rule_draft(
+      review, file.path(root, paste0("draft_", version)), dictionary = dictionary
+    )
+    drafted <- yaml::read_yaml(draft$settings)$dashboard
+    settings <- list(
+      default_form = "admission",
+      form_labels = list(admission = "Admission"),
+      split_choices = list(Site = "site_code"),
+      clinical_bounds = list(weight = c(300, 6500))
+    )
+    testthat::expect_identical(starter[names(settings)], settings)
+    testthat::expect_identical(drafted[names(settings)], settings)
+    testthat::expect_identical(dictionary$fields, original)
+  }
 })
 
 testthat::test_that("new cards keep existing data and reject invalid edits", {

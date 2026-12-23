@@ -331,7 +331,9 @@ chain_initialize_dashboard <- function(app_dir,
     )
   )
   if (!is.null(resolved_dict)) {
-    dict_settings <- .build_dictionary_dashboard_settings(resolved_dict)
+    # Use one field selection for both the starter cards and their controls.
+    fields <- .dashboard_dictionary_fields(resolved_dict$fields)
+    dict_settings <- .build_dictionary_dashboard_settings(resolved_dict, fields)
     settings$dashboard <- utils::modifyList(settings$dashboard, dict_settings)
     meta_obj <- list(
       metadata = resolved_dict$metadata,
@@ -360,7 +362,7 @@ chain_initialize_dashboard <- function(app_dir,
   }
 
   if (!is.null(resolved_dict)) {
-    extra_cards <- .dictionary_starter_cards(resolved_dict)
+    extra_cards <- .dictionary_starter_cards(fields)
     if (nrow(extra_cards) > 0L) {
       rules_path <- file.path(project, "rules.csv")
       base_rules <- read_study_rules_csv(rules_path)
@@ -385,37 +387,11 @@ chain_initialize_dashboard <- function(app_dir,
 #' Adds Numeric, Categorical, Checkbox, and Completeness/Query cards only when
 #' matching non-identifier fields exist in the dictionary.
 #'
-#' @param dictionary Prepared `chain_dictionary` or list with `fields`.
+#' @param fields Fields selected by `.dashboard_dictionary_fields()`.
 #' @return A `data.frame` of rules matching the 11-column `rules.csv` schema.
 #' @noRd
 #' @filename dashboard_study
-.dictionary_starter_cards <- function(dictionary) {
-  canonical_type <- NULL
-  fdt <- data.table::copy(data.table::as.data.table(dictionary$fields))
-  if (!"canonical_type" %in% names(fdt)) {
-    ft <- tolower(trimws(as.character(fdt$field_type)))
-    vt <- if ("text_validation_type" %in% names(fdt)) {
-      tolower(trimws(as.character(fdt$text_validation_type)))
-    } else {
-      rep("", nrow(fdt))
-    }
-    fdt[, canonical_type := data.table::fcase(
-      ft %in% c("radio", "dropdown", "yesno", "truefalse"), "categorical",
-      ft == "checkbox", "checkbox",
-      ft == "calc", "calculated",
-      ft == "descriptive", "display",
-      ft == "slider" | (ft == "text" & grepl("^(integer|number)", vt)),
-      "numeric",
-      default = "text"
-    )]
-  }
-  if ("identifier" %in% names(fdt)) {
-    is_phi <- tolower(trimws(as.character(fdt$identifier))) %in%
-      c("y", "yes", "true", "1")
-    fdt <- fdt[!is_phi]
-  }
-  fdt <- fdt[canonical_type != "display"]
-
+.dictionary_starter_cards <- function(fields) {
   mk <- function(section, view_id, view_title, card_id, card_title, type,
                  dataset, fields = "", note = "") {
     data.frame(
@@ -427,10 +403,10 @@ chain_initialize_dashboard <- function(app_dir,
   }
 
   cards <- list()
-  has_req <- ("required" %in% names(fdt) && any(isTRUE(fdt$required) |
-                                                  fdt$required %in% TRUE)) ||
-    ("required_field" %in% names(fdt) &&
-       any(tolower(trimws(as.character(fdt$required_field))) == "y"))
+  has_req <- ("required" %in% names(fields) && any(isTRUE(fields$required) |
+                                                  fields$required %in% TRUE)) ||
+    ("required_field" %in% names(fields) &&
+       any(tolower(trimws(as.character(fields$required_field))) == "y"))
   if (has_req) {
     cards[[length(cards) + 1L]] <- mk(
       "Clinical Reports|Form completeness", "clinical_completeness",
@@ -450,7 +426,7 @@ chain_initialize_dashboard <- function(app_dir,
     )
   }
 
-  if (any(fdt$canonical_type == "numeric")) {
+  if (any(fields$canonical_type == "numeric")) {
     cards[[length(cards) + 1L]] <- mk(
       "Visualisations|Numeric Variables", "codebook_numeric",
       "Numeric Variables", "codebook_num_hist_plot",
@@ -465,7 +441,7 @@ chain_initialize_dashboard <- function(app_dir,
     )
   }
 
-  if (any(fdt$canonical_type == "categorical")) {
+  if (any(fields$canonical_type == "categorical")) {
     cards[[length(cards) + 1L]] <- mk(
       "Visualisations|Categorical Variables", "codebook_categorical",
       "Categorical Variables", "codebook_cat_bar_plot",
@@ -480,7 +456,7 @@ chain_initialize_dashboard <- function(app_dir,
     )
   }
 
-  if (any(fdt$canonical_type == "checkbox")) {
+  if (any(fields$canonical_type == "checkbox")) {
     cards[[length(cards) + 1L]] <- mk(
       "Visualisations|Checkbox Variables", "codebook_checkbox",
       "Checkbox Variables", "codebook_cb_overall_plot",
@@ -625,6 +601,63 @@ testthat::test_that("a starter checks each display field and protects edits", {
   testthat::expect_identical(d_cfg$dashboard$default_form, "enrol")
   testthat::expect_identical(d_cfg$dashboard$clinical_bounds$bw, c(300, 6500))
   testthat::expect_false("name_phi" %in% unlist(d_cfg$dashboard$split_choices))
+
+  fields <- data.table::data.table(
+    variable_field_name = c("identifier", "instructions", "weight", "signs"),
+    form_name = c("private", "instructions", "admission", "admission"),
+    field_type = c("radio", "descriptive", "text", "checkbox"),
+    field_label = c("Record ID", "Instructions", "Weight (g)", "Signs"),
+    text_validation_type = c("", "", "integer", ""),
+    validation_min = c("", "", "300", ""),
+    validation_max = c("", "", "6500", ""),
+    required = c(TRUE, TRUE, FALSE, FALSE),
+    identifier = c(" Yes ", "", "", "")
+  )
+  counts <- data.frame(
+    site_code = "A", date_enrol = as.Date("2026-12-01"), enrolled_n = 2L
+  )
+  source_catalogue <- list(enrolment_by_site_day = counts)
+  review <- suggest_study_rules(
+    source_catalogue = source_catalogue, study_id = "fixture"
+  )
+  review$modules$decision[review$modules$module == "enrolment"] <- "Use"
+
+  for (version in c("older", "prepared")) {
+    candidate <- data.table::copy(fields)
+    if (version == "prepared") {
+      # Classify weight as numeric even when the older metadata says text.
+      candidate[, text_validation_type := ""]
+      candidate[, canonical_type := c("categorical", "display", "numeric",
+                                     "checkbox")]
+    }
+    original <- data.table::copy(candidate)
+    dictionary <- list(fields = candidate)
+    study_dir <- chain_initialize_dashboard(
+      root, paste0("study_", version), dictionary = dictionary
+    )
+    rules <- read_study_rules_csv(file.path(study_dir, "rules.csv"))
+    codebook <- rules$card_id[startsWith(rules$card_id, "codebook_")]
+    testthat::expect_setequal(codebook, c(
+      "codebook_num_hist_plot", "codebook_num_summary_table",
+      "codebook_cb_overall_plot", "codebook_cb_summary_table"
+    ))
+    testthat::expect_false("clinical_form_completeness_card" %in% rules$card_id)
+
+    starter <- yaml::read_yaml(file.path(study_dir, "settings.yml"))$dashboard
+    draft <- write_study_rule_draft(
+      review, file.path(root, paste0("draft_", version)), dictionary = dictionary
+    )
+    drafted <- yaml::read_yaml(draft$settings)$dashboard
+    settings <- list(
+      default_form = "admission",
+      form_labels = list(admission = "Admission"),
+      split_choices = list(Site = "site_code"),
+      clinical_bounds = list(weight = c(300, 6500))
+    )
+    testthat::expect_identical(starter[names(settings)], settings)
+    testthat::expect_identical(drafted[names(settings)], settings)
+    testthat::expect_identical(dictionary$fields, original)
+  }
 })
 ```
 

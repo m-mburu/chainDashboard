@@ -6,6 +6,43 @@ output: html_document
 Choose a module once. Check every proposed card against the prepared
 tables before showing a preview.
 
+```{r function-dashboard_dictionary_fields}
+#' Select dictionary fields available to dashboard cards and controls
+#'
+#' @param fields Data frame of dictionary fields.
+#' @return A data.table with canonical types. Identifier and display rows
+#'   are omitted. The supplied dictionary is unchanged.
+#' @noRd
+#' @filename rule_templates
+.dashboard_dictionary_fields <- function(fields) {
+  canonical_type <- NULL
+  fdt <- data.table::copy(data.table::as.data.table(fields))
+  if (!"canonical_type" %in% names(fdt)) {
+    ft <- tolower(trimws(as.character(fdt$field_type)))
+    vt <- if ("text_validation_type" %in% names(fdt)) {
+      tolower(trimws(as.character(fdt$text_validation_type)))
+    } else {
+      rep("", nrow(fdt))
+    }
+    fdt[, canonical_type := data.table::fcase(
+      ft %in% c("radio", "dropdown", "yesno", "truefalse"), "categorical",
+      ft == "checkbox", "checkbox",
+      ft == "calc", "calculated",
+      ft == "descriptive", "display",
+      ft == "slider" | (ft == "text" & grepl("^(integer|number)", vt)),
+      "numeric",
+      default = "text"
+    )]
+  }
+  if ("identifier" %in% names(fdt)) {
+    is_phi <- tolower(trimws(as.character(fdt$identifier))) %in%
+      c("y", "yes", "true", "1")
+    fdt <- fdt[!is_phi]
+  }
+  fdt[canonical_type != "display"]
+}
+```
+
 ```{r function-study_rule_templates}
 #' List standard reports for a study review
 #'
@@ -687,7 +724,8 @@ write_study_rule_draft <- function(review,
   meta_path <- NULL
   if (!is.null(dictionary) && is.list(dictionary) &&
       is.data.frame(dictionary$fields) && nrow(dictionary$fields) > 0L) {
-    dict_settings <- .build_dictionary_dashboard_settings(dictionary)
+    fields <- .dashboard_dictionary_fields(dictionary$fields)
+    dict_settings <- .build_dictionary_dashboard_settings(dictionary, fields)
     settings$dashboard <- utils::modifyList(settings$dashboard, dict_settings)
     meta_path <- file.path(draft_dir, "dictionary_meta.rds")
     meta_obj <- list(
@@ -718,37 +756,13 @@ write_study_rule_draft <- function(review,
 #'
 #' @param dictionary List or `chain_dictionary` with `fields` (and optional
 #'   `choices`, `forms`).
+#' @param fields Fields selected by `.dashboard_dictionary_fields()`.
 #' @return Named list of `dashboard:` YAML settings.
 #' @noRd
 #' @filename rule_templates
-.build_dictionary_dashboard_settings <- function(dictionary) {
+.build_dictionary_dashboard_settings <- function(dictionary, fields) {
   canonical_type <- n_opt <- NULL
-  fdt <- data.table::copy(data.table::as.data.table(dictionary$fields))
-  if (!"canonical_type" %in% names(fdt)) {
-    ft <- tolower(trimws(as.character(fdt$field_type)))
-    vt <- if ("text_validation_type" %in% names(fdt)) {
-      tolower(trimws(as.character(fdt$text_validation_type)))
-    } else {
-      rep("", nrow(fdt))
-    }
-    fdt[, canonical_type := data.table::fcase(
-      ft %in% c("radio", "dropdown", "yesno", "truefalse"), "categorical",
-      ft == "checkbox", "checkbox",
-      ft == "calc", "calculated",
-      ft == "descriptive", "display",
-      ft == "slider" | (ft == "text" & grepl("^(integer|number)", vt)),
-      "numeric",
-      default = "text"
-    )]
-  }
-  if ("identifier" %in% names(fdt)) {
-    is_phi <- tolower(trimws(as.character(fdt$identifier))) %in%
-      c("y", "yes", "true", "1")
-    fdt <- fdt[!is_phi]
-  }
-  fdt <- fdt[canonical_type != "display"]
-
-  form_names <- unique(as.character(fdt$form_name))
+  form_names <- unique(as.character(fields$form_name))
   default_form <- if (length(form_names) > 0L) form_names[[1L]] else NULL
 
   form_labels <- list()
@@ -771,7 +785,7 @@ write_study_rule_draft <- function(review,
 
   # Propose up to 6 low-cardinality categorical fields as split choices.
   split_choices <- list(Site = "site_code")
-  cat_fields <- fdt[canonical_type == "categorical"]
+  cat_fields <- fields[canonical_type == "categorical"]
   if (nrow(cat_fields) > 0L && is.data.frame(dictionary$choices) &&
       nrow(dictionary$choices) > 0L) {
     cdt <- data.table::as.data.table(dictionary$choices)
@@ -798,7 +812,7 @@ write_study_rule_draft <- function(review,
 
   # Extract numeric validation bounds marked as dictionary drafts for review.
   clinical_bounds <- list()
-  num_fields <- fdt[canonical_type == "numeric"]
+  num_fields <- fields[canonical_type == "numeric"]
   if (nrow(num_fields) > 0L &&
       all(c("validation_min", "validation_max") %in% names(num_fields))) {
     for (i in seq_len(nrow(num_fields))) {
