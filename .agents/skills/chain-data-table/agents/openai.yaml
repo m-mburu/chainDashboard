@@ -1,0 +1,4 @@
+interface:
+  display_name: "CHAIN data.table"
+  short_description: "Check joins, counts and study data in R with data.table"
+  default_prompt: "Use $chain-data-table to review a study join and verify the resulting counts with synthetic records."

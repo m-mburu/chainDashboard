@@ -226,8 +226,12 @@ flat_run_dashboard.Rmd:
 flat_study_monitoring.Rmd:
   path: dev/study_monitoring/flat_study_monitoring.Rmd
   state: active
-  R: R/study_monitoring.R
-  tests: tests/testthat/test-study_monitoring.R
+  R:
+  - R/study_monitoring.R
+  - R/summarise_enrolment_curve_points.R
+  tests:
+  - tests/testthat/test-study_monitoring.R
+  - tests/testthat/test-summarise_enrolment_curve_points.R
   vignettes: []
   inflate:
     flat_file: dev/study_monitoring/flat_study_monitoring.Rmd

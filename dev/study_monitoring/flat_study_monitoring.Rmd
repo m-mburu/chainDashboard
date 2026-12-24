@@ -2326,3 +2326,132 @@ testthat::test_that("daily and selected-week enrolment helpers match both study 
   testthat::expect_equal(wk_whole_mon$enrolled_n, c(3L, 1L))
 })
 ```
+
+### Shared enrolment curve series
+
+```{r function-summarise_enrolment_curve_points}
+#' Summarise site and combined cumulative enrolment curve points
+#'
+#' Computes the per-site cumulative enrolment series and, when more than one
+#' site is present, the combined `"All sites total"` cumulative series from a
+#' prepared daily enrolment table. Both the setup preview chart and live
+#' dashboard enrolment curve use this helper so plotted points stay identical
+#' while CSV exports keep each site's daily count once in `by_site`.
+#'
+#' @param daily Data frame with `site_code`, `date_enrol`, and `enrolled_n`.
+#' @param dates Optional length-2 ordered `Date` bounds (inclusive).
+#' @param sites Optional character vector of permitted `site_code` values.
+#' @return Named list with `by_site` (one row per site and date with
+#'   `enrolled_n` and `cumulative_n`, excluding `"All sites total"`) and
+#'   `plot_data` (`by_site` plus `"All sites total"` when two or more sites
+#'   are present).
+#' @export
+summarise_enrolment_curve_points <- function(daily,
+                                             dates = NULL,
+                                             sites = NULL) {
+  req_cols <- c("site_code", "date_enrol", "enrolled_n")
+  if (!is.data.frame(daily) || !all(req_cols %in% names(daily))) {
+    stop_monitoring_error(
+      "Daily enrolment table must contain site_code, date_enrol, and enrolled_n."
+    )
+  }
+
+  empty_tbl <- data.table::data.table(
+    site_code = character(),
+    date_enrol = as.Date(character()),
+    enrolled_n = integer(),
+    cumulative_n = integer()
+  )
+
+  # Exclude summary rows and undated entries, then apply site and date filters.
+  dt <- data.table::copy(data.table::as.data.table(daily))
+  dt <- dt[!is.na(site_code) & nzchar(site_code) & site_code != "Total"]
+  if (!is.null(sites)) {
+    dt <- dt[site_code %in% as.character(sites)]
+  }
+  dt[, date_enrol := as.Date(date_enrol)]
+  dt <- dt[!is.na(date_enrol)]
+
+  if (!is.null(dates)) {
+    if (!inherits(dates, "Date") || length(dates) != 2L ||
+        anyNA(dates) || dates[1L] > dates[2L]) {
+      stop_monitoring_error("Supply two ordered Date bounds.")
+    }
+    dt <- dt[date_enrol >= dates[1L] & date_enrol <= dates[2L]]
+  }
+
+  if (!nrow(dt)) {
+    return(list(by_site = empty_tbl, plot_data = empty_tbl))
+  }
+
+  # Aggregate daily counts per site and compute each site's cumulative curve.
+  site_code <- date_enrol <- enrolled_n <- cumulative_n <- NULL
+  by_site <- dt[
+    ,
+    .(enrolled_n = as.integer(sum(enrolled_n))),
+    by = .(site_code, date_enrol)
+  ]
+  data.table::setorder(by_site, site_code, date_enrol)
+  by_site[, cumulative_n := as.integer(cumsum(enrolled_n)), by = site_code]
+
+  # Add a pooled total curve only when two or more sites are shown together.
+  plot_data <- by_site
+  if (data.table::uniqueN(by_site$site_code) > 1L) {
+    pooled <- by_site[
+      ,
+      .(enrolled_n = as.integer(sum(enrolled_n))),
+      by = date_enrol
+    ]
+    data.table::setorder(pooled, date_enrol)
+    pooled[
+      ,
+      `:=`(
+        site_code = "All sites total",
+        cumulative_n = as.integer(cumsum(enrolled_n))
+      )
+    ]
+    plot_data <- data.table::rbindlist(
+      list(by_site, pooled),
+      use.names = TRUE
+    )
+  }
+
+  list(
+    by_site = by_site[, .(site_code, date_enrol, enrolled_n, cumulative_n)],
+    plot_data = plot_data[, .(site_code, date_enrol, enrolled_n, cumulative_n)]
+  )
+}
+```
+
+```{r tests-summarise_enrolment_curve_points}
+testthat::test_that("summarise_enrolment_curve_points builds site and combined series", {
+  day1 <- as.Date("2026-01-05")
+  day2 <- day1 + 1L
+  daily <- data.table::data.table(
+    site_code = c("A", "A", "B"),
+    date_enrol = c(day1, day2, day1),
+    enrolled_n = c(2L, 1L, 1L)
+  )
+
+  both <- summarise_enrolment_curve_points(daily)
+  testthat::expect_equal(nrow(both$by_site), 3L)
+  testthat::expect_false("All sites total" %in% both$by_site$site_code)
+  testthat::expect_equal(
+    both$plot_data[site_code == "All sites total"]$cumulative_n,
+    c(3L, 4L)
+  )
+  testthat::expect_equal(
+    both$plot_data[site_code == "A"]$cumulative_n,
+    c(2L, 3L)
+  )
+  testthat::expect_equal(
+    both$plot_data[site_code == "B"]$cumulative_n,
+    1L
+  )
+
+  site_a <- summarise_enrolment_curve_points(daily, sites = "A")
+  testthat::expect_equal(unique(site_a$plot_data$site_code), "A")
+  testthat::expect_equal(site_a$plot_data$cumulative_n, c(2L, 3L))
+  testthat::expect_equal(nrow(site_a$by_site), 2L)
+})
+```
