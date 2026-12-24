@@ -2596,13 +2596,17 @@ summarise_followup_sites <- function(followup_summary, sites = NULL) {
     dt[, status := "available"]
   }
 
+  has_visit_id <- "visit_id" %in% names(dt)
+  visit_grp <- if (has_visit_id) c("visit_id", "visit_name") else "visit_name"
+
   grp_counts <- dt[, .(n_sites = data.table::uniqueN(site_code)),
-    by = visit_name
+    by = visit_grp
   ]
-  multi_visits <- grp_counts[n_sites > 1L, visit_name]
-  if (length(multi_visits) > 0L) {
-    totals <- dt[
-      visit_name %in% multi_visits,
+  multi_keys <- grp_counts[n_sites > 1L, visit_grp, with = FALSE]
+  if (nrow(multi_keys) > 0L) {
+    multi_dt <- dt[multi_keys, on = visit_grp, nomatch = NULL]
+    totals <- multi_dt[
+      ,
       .(
         site_code = "Total",
         enrolled_n = as.integer(sum(enrolled_n, na.rm = TRUE)),
@@ -2616,7 +2620,7 @@ summarise_followup_sites <- function(followup_summary, sites = NULL) {
         overdue_n = as.integer(sum(overdue_n, na.rm = TRUE)),
         status = if (all(status == "available")) "available" else "partial"
       ),
-      by = visit_name
+      by = visit_grp
     ]
     dt <- data.table::rbindlist(list(dt, totals), use.names = TRUE, fill = TRUE)
   }
@@ -2625,13 +2629,16 @@ summarise_followup_sites <- function(followup_summary, sites = NULL) {
     due_n > 0L, round(100 * completed_n / due_n, 1), NA_real_
   )]
   dt[, .is_total := site_code == "Total"]
-  data.table::setorder(dt, visit_name, .is_total, site_code)
+  data.table::setorderv(dt, c(visit_grp, ".is_total", "site_code"))
   dt[, .is_total := NULL]
-  data.table::setcolorder(dt, c(
-    "site_code", "visit_name", "enrolled_n", "excluded_death_n",
+  out_cols <- c(
+    "site_code",
+    if (has_visit_id) "visit_id" else character(),
+    "visit_name", "enrolled_n", "excluded_death_n",
     "excluded_site_n", "eligible_n", "due_n", "completed_n",
     "in_window_n", "not_yet_due_n", "overdue_n", "completion_pct", "status"
-  ))
+  )
+  data.table::setcolorder(dt, out_cols)
   dt
 }
 ```
@@ -2664,6 +2671,31 @@ testthat::test_that("summarise_followup_sites pools counts without averaging rat
   unav <- data.table::data.table(status = "unavailable", note = "Not captured")
   testthat::expect_identical(
     summarise_followup_sites(unav)$status, "unavailable"
+  )
+
+  # C6: two visits sharing the same display label but distinct visit_ids pool
+  # separately without collapsing into one Total row.
+  same_lbl <- data.table::data.table(
+    site_code = c("Kilifi", "Mbagathi", "Kilifi", "Mbagathi"),
+    visit_id = c("V03", "V03", "V04", "V04"),
+    visit_name = rep("Clinic review", 4L),
+    enrolled_n = c(10L, 10L, 10L, 10L),
+    excluded_death_n = c(0L, 0L, 0L, 0L),
+    excluded_site_n = c(0L, 0L, 0L, 0L),
+    eligible_n = c(10L, 10L, 10L, 10L),
+    due_n = c(10L, 10L, 10L, 10L),
+    completed_n = c(8L, 6L, 4L, 2L),
+    in_window_n = c(0L, 0L, 0L, 0L),
+    not_yet_due_n = c(0L, 0L, 0L, 0L),
+    overdue_n = c(2L, 4L, 6L, 8L),
+    status = rep("available", 4L)
+  )
+  res_c6 <- summarise_followup_sites(same_lbl)
+  testthat::expect_identical(
+    res_c6[site_code == "Total", visit_id], c("V03", "V04")
+  )
+  testthat::expect_equal(
+    res_c6[site_code == "Total", completion_pct], c(70, 30)
   )
 })
 ```
@@ -2716,6 +2748,19 @@ summarise_clinical_baseline_sites <- function(baseline_summary, sites = NULL) {
       characteristic = character(),
       canonical_type = character(),
       level = character()
+    ))
+  }
+
+  # T2: stop before pivoting if the same site and baseline cell repeats, so
+  # dcast() never substitutes row counts or double-counts a site in Overall.
+  cell_key <- c(
+    "variable_field_name", "characteristic", "canonical_type",
+    "level", "site_code"
+  )
+  if (anyDuplicated(dt, by = cell_key) > 0L) {
+    stop_quality_error(paste0(
+      "Duplicate baseline summary cells detected for the same site and ",
+      "level. Check the source summary before displaying the baseline table."
     ))
   }
 
@@ -2806,6 +2851,44 @@ testthat::test_that("summarise_clinical_baseline_sites pools categorical counts 
   testthat::expect_identical(
     summarise_clinical_baseline_sites(unav)$status, "unavailable"
   )
+
+  # T2: duplicate site cell must stop combined pivot, while clean site alone
+  # succeeds, clean combined gives 2 of 4 (50%), and stored Total / blank site
+  # codes stay excluded from the denominator.
+  dup_bs <- data.table::data.table(
+    site_code = c("A", "A", "B"),
+    variable_field_name = c("sex", "sex", "sex"),
+    characteristic = c("Sex", "Sex", "Sex"),
+    canonical_type = c("categorical", "categorical", "categorical"),
+    level = c("Female", "Female", "Female"),
+    denominator_n = c(2L, 2L, 2L),
+    count_n = c(1L, 1L, 1L),
+    summary_text = c("1 (50%)", "1 (50%)", "1 (50%)")
+  )
+  testthat::expect_error(
+    summarise_clinical_baseline_sites(dup_bs),
+    "Duplicate baseline summary cells"
+  )
+  site_b_only <- summarise_clinical_baseline_sites(dup_bs, sites = "B")
+  testthat::expect_identical(site_b_only$B, "1 (50%)")
+  testthat::expect_false("Overall" %in% names(site_b_only))
+
+  clean_bs <- rbind(
+    dup_bs[c(1L, 3L)],
+    data.table::data.table(
+      site_code = c("Total", ""),
+      variable_field_name = c("sex", "sex"),
+      characteristic = c("Sex", "Sex"),
+      canonical_type = c("categorical", "categorical"),
+      level = c("Female", "Female"),
+      denominator_n = c(4L, 10L),
+      count_n = c(2L, 5L),
+      summary_text = c("2 (50%)", "5 (50%)")
+    )
+  )
+  clean_out <- summarise_clinical_baseline_sites(clean_bs)
+  testthat::expect_identical(clean_out$Overall, "2 (50%)")
+  testthat::expect_false("Total" %in% names(clean_out))
 })
 ```
 

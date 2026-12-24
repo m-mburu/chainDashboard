@@ -619,6 +619,31 @@ testthat::test_that("summarise_followup_sites pools counts without averaging rat
   testthat::expect_identical(
     summarise_followup_sites(unav)$status, "unavailable"
   )
+
+  # C6: two visits sharing the same display label but distinct visit_ids pool
+  # separately without collapsing into one Total row.
+  same_lbl <- data.table::data.table(
+    site_code = c("Kilifi", "Mbagathi", "Kilifi", "Mbagathi"),
+    visit_id = c("V03", "V03", "V04", "V04"),
+    visit_name = rep("Clinic review", 4L),
+    enrolled_n = c(10L, 10L, 10L, 10L),
+    excluded_death_n = c(0L, 0L, 0L, 0L),
+    excluded_site_n = c(0L, 0L, 0L, 0L),
+    eligible_n = c(10L, 10L, 10L, 10L),
+    due_n = c(10L, 10L, 10L, 10L),
+    completed_n = c(8L, 6L, 4L, 2L),
+    in_window_n = c(0L, 0L, 0L, 0L),
+    not_yet_due_n = c(0L, 0L, 0L, 0L),
+    overdue_n = c(2L, 4L, 6L, 8L),
+    status = rep("available", 4L)
+  )
+  res_c6 <- summarise_followup_sites(same_lbl)
+  testthat::expect_identical(
+    res_c6[site_code == "Total", visit_id], c("V03", "V04")
+  )
+  testthat::expect_equal(
+    res_c6[site_code == "Total", completion_pct], c(70, 30)
+  )
 })
 
 testthat::test_that("summarise_clinical_baseline_sites pools categorical counts without averaging rates", {
@@ -650,6 +675,44 @@ testthat::test_that("summarise_clinical_baseline_sites pools categorical counts 
   testthat::expect_identical(
     summarise_clinical_baseline_sites(unav)$status, "unavailable"
   )
+
+  # T2: duplicate site cell must stop combined pivot, while clean site alone
+  # succeeds, clean combined gives 2 of 4 (50%), and stored Total / blank site
+  # codes stay excluded from the denominator.
+  dup_bs <- data.table::data.table(
+    site_code = c("A", "A", "B"),
+    variable_field_name = c("sex", "sex", "sex"),
+    characteristic = c("Sex", "Sex", "Sex"),
+    canonical_type = c("categorical", "categorical", "categorical"),
+    level = c("Female", "Female", "Female"),
+    denominator_n = c(2L, 2L, 2L),
+    count_n = c(1L, 1L, 1L),
+    summary_text = c("1 (50%)", "1 (50%)", "1 (50%)")
+  )
+  testthat::expect_error(
+    summarise_clinical_baseline_sites(dup_bs),
+    "Duplicate baseline summary cells"
+  )
+  site_b_only <- summarise_clinical_baseline_sites(dup_bs, sites = "B")
+  testthat::expect_identical(site_b_only$B, "1 (50%)")
+  testthat::expect_false("Overall" %in% names(site_b_only))
+
+  clean_bs <- rbind(
+    dup_bs[c(1L, 3L)],
+    data.table::data.table(
+      site_code = c("Total", ""),
+      variable_field_name = c("sex", "sex"),
+      characteristic = c("Sex", "Sex"),
+      canonical_type = c("categorical", "categorical"),
+      level = c("Female", "Female"),
+      denominator_n = c(4L, 10L),
+      count_n = c(2L, 5L),
+      summary_text = c("2 (50%)", "5 (50%)")
+    )
+  )
+  clean_out <- summarise_clinical_baseline_sites(clean_bs)
+  testthat::expect_identical(clean_out$Overall, "2 (50%)")
+  testthat::expect_false("Total" %in% names(clean_out))
 })
 
 testthat::test_that("known percentages retain all review actions", {

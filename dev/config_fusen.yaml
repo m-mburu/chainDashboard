@@ -52,7 +52,7 @@ flat_data_quality.Rmd:
   inflate:
     flat_file: dev/quality/flat_data_quality.Rmd
     vignette_name: .na
-    open_vignette: false
+    open_vignette: true
     check: false
     document: true
     overwrite: 'yes'

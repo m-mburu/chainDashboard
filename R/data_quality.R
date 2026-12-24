@@ -945,6 +945,19 @@ summarise_clinical_baseline_sites <- function(baseline_summary, sites = NULL) {
     ))
   }
 
+  # T2: stop before pivoting if the same site and baseline cell repeats, so
+  # dcast() never substitutes row counts or double-counts a site in Overall.
+  cell_key <- c(
+    "variable_field_name", "characteristic", "canonical_type",
+    "level", "site_code"
+  )
+  if (anyDuplicated(dt, by = cell_key) > 0L) {
+    stop_quality_error(paste0(
+      "Duplicate baseline summary cells detected for the same site and ",
+      "level. Check the source summary before displaying the baseline table."
+    ))
+  }
+
   # Preserve first-seen characteristic and level order across sites.
   order_key <- unique(dt[, .(variable_field_name, characteristic,
                              canonical_type, level)])
@@ -1179,13 +1192,17 @@ summarise_followup_sites <- function(followup_summary, sites = NULL) {
     dt[, status := "available"]
   }
 
+  has_visit_id <- "visit_id" %in% names(dt)
+  visit_grp <- if (has_visit_id) c("visit_id", "visit_name") else "visit_name"
+
   grp_counts <- dt[, .(n_sites = data.table::uniqueN(site_code)),
-    by = visit_name
+    by = visit_grp
   ]
-  multi_visits <- grp_counts[n_sites > 1L, visit_name]
-  if (length(multi_visits) > 0L) {
-    totals <- dt[
-      visit_name %in% multi_visits,
+  multi_keys <- grp_counts[n_sites > 1L, visit_grp, with = FALSE]
+  if (nrow(multi_keys) > 0L) {
+    multi_dt <- dt[multi_keys, on = visit_grp, nomatch = NULL]
+    totals <- multi_dt[
+      ,
       .(
         site_code = "Total",
         enrolled_n = as.integer(sum(enrolled_n, na.rm = TRUE)),
@@ -1199,7 +1216,7 @@ summarise_followup_sites <- function(followup_summary, sites = NULL) {
         overdue_n = as.integer(sum(overdue_n, na.rm = TRUE)),
         status = if (all(status == "available")) "available" else "partial"
       ),
-      by = visit_name
+      by = visit_grp
     ]
     dt <- data.table::rbindlist(list(dt, totals), use.names = TRUE, fill = TRUE)
   }
@@ -1208,13 +1225,16 @@ summarise_followup_sites <- function(followup_summary, sites = NULL) {
     due_n > 0L, round(100 * completed_n / due_n, 1), NA_real_
   )]
   dt[, .is_total := site_code == "Total"]
-  data.table::setorder(dt, visit_name, .is_total, site_code)
+  data.table::setorderv(dt, c(visit_grp, ".is_total", "site_code"))
   dt[, .is_total := NULL]
-  data.table::setcolorder(dt, c(
-    "site_code", "visit_name", "enrolled_n", "excluded_death_n",
+  out_cols <- c(
+    "site_code",
+    if (has_visit_id) "visit_id" else character(),
+    "visit_name", "enrolled_n", "excluded_death_n",
     "excluded_site_n", "eligible_n", "due_n", "completed_n",
     "in_window_n", "not_yet_due_n", "overdue_n", "completion_pct", "status"
-  ))
+  )
+  data.table::setcolorder(dt, out_cols)
   dt
 }
 
