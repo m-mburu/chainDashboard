@@ -8,7 +8,8 @@ codebook_checkbox_choices(
   fields_dt,
   choices_dt = NULL,
   form_name = NULL,
-  checkbox_groups = list()
+  checkbox_groups = list(),
+  source_id = NULL
 )
 }
 \arguments{
@@ -22,6 +23,9 @@ instrument names.}
 
 \item{checkbox_groups}{Optional named list of declared checkbox groups. Each
 element should provide \code{form}, \code{label}, and \code{fields}.}
+
+\item{source_id}{Optional source identifier to filter multi-source
+codebooks before resolving checkbox forms or fields.}
 }
 \value{
 Named character vector of labelled targets (\code{label [id]}) for one

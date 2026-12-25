@@ -12,6 +12,15 @@ study dashboard](#create-a-study-dashboard), then [preview the
 example](#preview-the-example) and [connect a published
 release](#connect-a-published-release).
 
+## Routine study files
+
+Use named study files for routine monitoring and reporting
+(`studies/<folder>/data/prepared/` with `codebook.rda` and `update.rda`,
+and `studies/<folder>/data/reports/`). All study sites have approval
+before work starts. Use `dashboard_codebook_choices()` with `source_id`
+and `resolve_prepared_dashboard_tables()` so cards, worklists and
+explorers stay independent of storage paths.
+
 ## Create a study dashboard
 
 Use R 4.1 or later. Install the package from your local checkout with

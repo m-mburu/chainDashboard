@@ -19,7 +19,10 @@ testthat::test_that("a starter checks each display field and protects edits", {
 
   dir.create(file.path(root, "studies"))
   study <- chain_initialize_dashboard(root, "trial-2", "Trial 2")
-  testthat::expect_identical(dirname(study), normalizePath(file.path(root, "studies")))
+  testthat::expect_identical(
+    normalizePath(dirname(study), winslash = "/"),
+    normalizePath(file.path(root, "studies"), winslash = "/")
+  )
   testthat::expect_length(list.files(file.path(study, "R")), 0L)
   config <- yaml::read_yaml(file.path(study, "settings.yml"))
   testthat::expect_identical(config$title, "Trial 2")
@@ -244,4 +247,109 @@ testthat::test_that("numeric overrides apply to both forms and fields", {
   testthat::expect_identical(forms, "entry")
   fields <- dashboard_codebook_choices(dictionary, forms, "numeric", "age")
   testthat::expect_identical(unname(fields), "age")
+})
+
+testthat::test_that("DF08: codebook choices scope by source_id and prepared tables match", {
+  cb <- list(
+    form_dictionary = data.table::data.table(
+      source_id = c("screening", "study"),
+      form_name = c("intake", "intake"),
+      form_label = c("Screening Intake", "Clinical Intake")
+    ),
+    field_dictionary = data.table::data.table(
+      source_id = c("screening", "study", "study"),
+      form_name = c("intake", "intake", "intake"),
+      variable_field_name = c("site_code", "site_code", "weight_kg"),
+      field_label = c("Screening Site", "Clinical Site", "Weight"),
+      canonical_type = c("categorical", "categorical", "numeric")
+    ),
+    choice_dictionary = data.table::data.table(
+      source_id = c("screening", "study"),
+      form_name = c("intake", "intake"),
+      variable_field_name = c("site_code", "site_code"),
+      raw_code = c("2", "2"),
+      label = c("CGTRH", "Mbagathi"),
+      choice_order = c(1L, 1L)
+    ),
+    export_column_dictionary = data.table::data.table(
+      source_id = c("screening", "study"),
+      form_name = c("intake", "intake"),
+      variable_field_name = c("site_code", "site_code"),
+      export_column = c("site_code", "site_code")
+    )
+  )
+
+  scr_cat <- dashboard_codebook_choices(
+    cb, form_name = "intake", kind = "categorical", source_id = "screening"
+  )
+  std_cat <- dashboard_codebook_choices(
+    cb, form_name = "intake", kind = "categorical", source_id = "study"
+  )
+  std_num <- dashboard_codebook_choices(
+    cb, form_name = "intake", kind = "numeric", source_id = "study"
+  )
+  scr_num <- dashboard_codebook_choices(
+    cb, form_name = "intake", kind = "numeric", source_id = "screening"
+  )
+  testthat::expect_true(grepl("Screening Site", names(scr_cat)[[1L]]))
+  testthat::expect_true(grepl("Clinical Site", names(std_cat)[[1L]]))
+  testthat::expect_identical(unname(std_num), "weight_kg")
+  testthat::expect_length(scr_num, 0L)
+
+  # Same site-filtered rows through prepared and legacy structures yield
+  # identical rule results, including valid empty result and missing table.
+  enrol_dt <- data.table::data.table(
+    site = c("Kilifi", "Kilifi"),
+    site_code = c("Kilifi", "Kilifi"),
+    date_enrol = as.Date(c("2026-12-01", "2026-12-02")),
+    screened_n = c(4L, 6L),
+    enrolled_n = c(2L, 3L)
+  )
+  empty_wl <- data.table::data.table(
+    site_code = character(),
+    case_id = character()
+  )
+  prep_obj <- list(
+    tables = list(
+      enrolment_by_site_day = enrol_dt,
+      missing_worklist = empty_wl
+    ),
+    codebook = cb
+  )
+  legacy_obj <- list(
+    tables = list(
+      enrolment_by_site_day = enrol_dt,
+      missing_worklist = empty_wl,
+      field_dictionary = cb$field_dictionary,
+      choice_dictionary = cb$choice_dictionary,
+      form_dictionary = cb$form_dictionary,
+      export_column_dictionary = cb$export_column_dictionary
+    )
+  )
+
+  t_prep <- resolve_prepared_dashboard_tables(prep_obj)
+  t_leg <- resolve_prepared_dashboard_tables(legacy_obj)
+  testthat::expect_true("field_dictionary" %in% names(t_prep))
+
+  rule_total <- list(
+    id = "enrol_total",
+    type = "totals",
+    screened_field = "screened_n",
+    enrolled_field = "enrolled_n"
+  )
+  rule_empty <- list(
+    id = "wl_table",
+    type = "site_totals",
+    screened_field = "screened_n",
+    enrolled_field = "enrolled_n"
+  )
+  r_prep <- evaluate_rule(rule_total, t_prep$enrolment_by_site_day)
+  r_leg <- evaluate_rule(rule_total, t_leg$enrolment_by_site_day)
+  testthat::expect_identical(r_prep$value, r_leg$value)
+  testthat::expect_equal(r_prep$value$enrolled, 5L)
+
+  e_prep <- evaluate_rule(rule_empty, t_prep$enrolment_by_site_day[0L])
+  e_leg <- evaluate_rule(rule_empty, t_leg$enrolment_by_site_day[0L])
+  testthat::expect_identical(e_prep$value, e_leg$value)
+  testthat::expect_equal(nrow(e_prep$value), 0L)
 })

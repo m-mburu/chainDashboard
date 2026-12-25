@@ -13,6 +13,8 @@
 #'   instrument names.
 #' @param checkbox_groups Optional named list of declared checkbox groups. Each
 #'   element should provide `form`, `label`, and `fields`.
+#' @param source_id Optional source identifier to filter multi-source
+#'   codebooks before resolving checkbox forms or fields.
 #' @return Named character vector of labelled targets (`label [id]`) for one
 #'   instrument, or a character vector of eligible instrument names when
 #'   `form_name` is `NULL`.
@@ -21,13 +23,28 @@
 codebook_checkbox_choices <- function(fields_dt,
                                       choices_dt = NULL,
                                       form_name = NULL,
-                                      checkbox_groups = list()) {
+                                      checkbox_groups = list(),
+                                      source_id = NULL) {
   n_choices <- NULL
   if (!is.data.frame(fields_dt) || !nrow(fields_dt)) {
     return(character())
   }
 
   fdt <- data.table::as.data.table(fields_dt)
+  if (!is.null(source_id) && length(source_id) == 1L &&
+      !is.na(source_id) && nzchar(source_id)) {
+    target_src <- as.character(source_id)[[1L]]
+    if ("source_id" %in% names(fdt)) {
+      fdt <- fdt[as.character(fdt$source_id) == target_src]
+    }
+    if (is.data.frame(choices_dt) && "source_id" %in% names(choices_dt)) {
+      cdt <- data.table::as.data.table(choices_dt)
+      choices_dt <- cdt[as.character(cdt$source_id) == target_src]
+    }
+  }
+  if (!nrow(fdt)) {
+    return(character())
+  }
   if (is.null(form_name)) {
     forms <- unique(as.character(fdt$form_name))
     return(Filter(function(form) {
@@ -128,6 +145,8 @@ codebook_checkbox_choices <- function(fields_dt,
 #'   `variable_field_name`.
 #' @param sites Optional character vector of sites to keep, or `NULL`.
 #' @param checkbox_groups Optional named list of declared checkbox groups.
+#' @param source_id Optional source identifier matching `eval_dt$source_id`
+#'   when multiple sources share a form or field name.
 #' @return Deduplicated `data.table`, or `NULL` when `eval_dt` is empty.
 #' @export
 #'
@@ -135,7 +154,8 @@ select_codebook_checkbox_rows <- function(eval_dt,
                                           form_name,
                                           target_id,
                                           sites = NULL,
-                                          checkbox_groups = list()) {
+                                          checkbox_groups = list(),
+                                          source_id = NULL) {
   if (is.null(eval_dt) || !is.data.frame(eval_dt) || !nrow(eval_dt)) {
     return(NULL)
   }
@@ -162,6 +182,13 @@ select_codebook_checkbox_rows <- function(eval_dt,
     data.table::as.data.table(eval_dt)[
       form_name == target_form & variable_field_name %in% fields
     ]
+  }
+
+  if (!is.null(source_id) && length(source_id) == 1L &&
+      !is.na(source_id) && nzchar(source_id) &&
+      "source_id" %in% names(dt)) {
+    target_src <- as.character(source_id)[[1L]]
+    dt <- dt[as.character(dt$source_id) == target_src]
   }
 
   if (!is.null(sites)) {

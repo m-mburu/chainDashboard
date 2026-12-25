@@ -314,11 +314,17 @@ chain_initialize_dashboard <- function(app_dir,
   if (!dir.create(project, showWarnings = FALSE)) {
     stop("Cannot create a new dashboard at ", project, call. = FALSE)
   }
-  for (folder in c("R", "data", "tests", "www")) {
-    if (!dir.create(file.path(project, folder))) {
+  # Create the approved Shiny study folder layout (DF14): data/prepared and
+  # data/reports beside R/, tests/ and www/ without requiring data/current.
+  for (folder in c("R", "data", "data/prepared", "data/reports", "tests", "www")) {
+    if (!dir.create(file.path(project, folder), recursive = TRUE,
+                    showWarnings = FALSE) &&
+        !dir.exists(file.path(project, folder))) {
       stop("Cannot create study folder ", folder, ".")
     }
   }
+  file.create(file.path(project, "data", "prepared", ".gitkeep"))
+  file.create(file.path(project, "data", "reports", ".gitkeep"))
 
   # Store the display title as data, including quotes and punctuation.
   settings <- list(
@@ -510,7 +516,10 @@ testthat::test_that("a starter checks each display field and protects edits", {
 
   dir.create(file.path(root, "studies"))
   study <- chain_initialize_dashboard(root, "trial-2", "Trial 2")
-  testthat::expect_identical(dirname(study), normalizePath(file.path(root, "studies")))
+  testthat::expect_identical(
+    normalizePath(dirname(study), winslash = "/"),
+    normalizePath(file.path(root, "studies"), winslash = "/")
+  )
   testthat::expect_length(list.files(file.path(study, "R")), 0L)
   config <- yaml::read_yaml(file.path(study, "settings.yml"))
   testthat::expect_identical(config$title, "Trial 2")
@@ -924,16 +933,26 @@ testthat::test_that("totals preserve missing counts and pool denominators", {
 ```
 
 ```{r function-dashboard_codebook_choices}
-#' Choose dashboard forms or variables for one explorer
+#' Build eligible form or variable choices from a prepared codebook (DF08)
 #'
-#' @param fields_dt Released field dictionary.
-#' @param form_name One instrument or NULL to list eligible instruments.
-#' @param kind Categorical, numeric, or checkbox explorer.
-#' @param extra_numeric_fields Text fields declared numeric by the study.
-#' @param choices_dt Optional released choice dictionary (used by `checkbox`).
-#' @param checkbox_groups Optional named list of declared checkbox groups.
-#' @return Eligible instrument names or labelled field choices in dictionary
-#'   order. No eligible fields give an empty character vector.
+#' Accepts either a `field_dictionary` data frame or a DF03a prepared
+#' `codebook` list (`form_dictionary`, `field_dictionary`,
+#' `choice_dictionary`), optionally scoped to a single `source_id` so
+#' overlapping screening and clinical sources never collide.
+#'
+#' @param fields_dt A `field_dictionary` data frame or a prepared `codebook`
+#'   list containing `field_dictionary` and optional `choice_dictionary`.
+#' @param form_name Optional form ID. When `NULL`, returns eligible form IDs.
+#' @param kind One of `"categorical"`, `"numeric"`, or `"checkbox"`.
+#' @param extra_numeric_fields Optional character vector of extra numeric
+#'   field names.
+#' @param choices_dt Optional `choice_dictionary` table (inferred from
+#'   `fields_dt$choice_dictionary` when a codebook list is passed).
+#' @param checkbox_groups Optional named list of Pattern B checkbox groups.
+#' @param source_id Optional source identifier (for example `"screening"` or
+#'   `"study"`) to filter multi-source codebooks before building choices.
+#' @return Character vector of eligible forms or named character vector of
+#'   eligible variable choices.
 #' @export
 #' @filename dashboard_study
 dashboard_codebook_choices <- function(fields_dt, form_name = NULL,
@@ -941,28 +960,121 @@ dashboard_codebook_choices <- function(fields_dt, form_name = NULL,
                                                 "checkbox"),
                                        extra_numeric_fields = character(),
                                        choices_dt = NULL,
-                                       checkbox_groups = list()) {
+                                       checkbox_groups = list(),
+                                       source_id = NULL) {
   kind <- match.arg(kind)
+  if (is.list(fields_dt) && !is.data.frame(fields_dt) &&
+      "field_dictionary" %in% names(fields_dt)) {
+    if (is.null(choices_dt) && "choice_dictionary" %in% names(fields_dt)) {
+      choices_dt <- fields_dt$choice_dictionary
+    }
+    fields_dt <- fields_dt$field_dictionary
+  }
+
+  if (!is.data.frame(fields_dt) || !nrow(fields_dt)) {
+    return(character())
+  }
+
+  fdt <- data.table::as.data.table(fields_dt)
+  if (!is.null(source_id) && length(source_id) == 1L &&
+      !is.na(source_id) && nzchar(source_id)) {
+    target_src <- as.character(source_id)[[1L]]
+    if ("source_id" %in% names(fdt)) {
+      fdt <- fdt[as.character(fdt$source_id) == target_src]
+    }
+    if (is.data.frame(choices_dt) && "source_id" %in% names(choices_dt)) {
+      cdt <- data.table::as.data.table(choices_dt)
+      choices_dt <- cdt[as.character(cdt$source_id) == target_src]
+    }
+  }
+  if (!nrow(fdt)) {
+    return(character())
+  }
+
   if (identical(kind, "checkbox")) {
     return(codebook_checkbox_choices(
-      fields_dt = fields_dt,
+      fields_dt = fdt,
       choices_dt = choices_dt,
       form_name = form_name,
-      checkbox_groups = checkbox_groups
+      checkbox_groups = checkbox_groups,
+      source_id = source_id
     ))
   }
   if (!is.null(form_name)) {
     return(codebook_variable_choices(
-      fields_dt, form_name, kind, extra_numeric_fields
+      fdt, form_name, kind, extra_numeric_fields,
+      source_id = source_id
     ))
   }
 
-  forms <- unique(as.character(fields_dt$form_name))
+  forms <- unique(as.character(fdt$form_name))
   Filter(function(form) {
     length(codebook_variable_choices(
-      fields_dt, form, kind, extra_numeric_fields
+      fdt, form, kind, extra_numeric_fields,
+      source_id = source_id
     )) > 0L
   }, forms)
+}
+
+#' Resolve a prepared dataset or table list for dashboard rule evaluation (DF08)
+#'
+#' Accepts a `chainDataPrep::read_study_datasets()` result, a legacy
+#' `chainDataPrep::read_release()` result, or a plain named list of data
+#' frames, attaches codebook dictionary tables when absent, and returns a
+#' path-independent named list of `data.table`s ready for [evaluate_rule()]
+#' and [build_report()].
+#'
+#' @param prepared Prepared dataset list, release list, or named list of
+#'   data frames.
+#' @return Named list of `data.table` objects keyed by table ID.
+#' @export
+#' @filename dashboard_study
+resolve_prepared_dashboard_tables <- function(prepared) {
+  if (!is.list(prepared) || length(prepared) == 0L) {
+    stop("Supply a prepared dataset or named list of tables.", call. = FALSE)
+  }
+
+  raw_tables <- if ("tables" %in% names(prepared) &&
+                    is.list(prepared$tables)) {
+    prepared$tables
+  } else {
+    prepared
+  }
+
+  if (is.null(names(raw_tables)) || any(!nzchar(names(raw_tables)))) {
+    stop("Prepared dashboard tables must be a named list.", call. = FALSE)
+  }
+
+  out <- lapply(raw_tables, function(tbl) {
+    if (!is.data.frame(tbl)) {
+      stop("Every prepared dashboard table must be a data frame.",
+        call. = FALSE
+      )
+    }
+    if (data.table::is.data.table(tbl)) {
+      tbl
+    } else {
+      data.table::as.data.table(tbl)
+    }
+  })
+
+  # Rebuild dictionary tables from an attached DF03a codebook when not
+  # already present in the table list, keeping rule and explorer callers
+  # independent of storage layout.
+  cb <- prepared$codebook
+  if (is.list(cb)) {
+    cb_names <- c(
+      "form_dictionary", "field_dictionary",
+      "choice_dictionary", "export_column_dictionary"
+    )
+    for (nm in cb_names) {
+      if (!nm %in% names(out) && is.data.frame(cb[[nm]])) {
+        out[[nm]] <- data.table::as.data.table(cb[[nm]])
+      }
+    }
+  }
+
+  out
 }
 ```
 
@@ -987,5 +1099,110 @@ testthat::test_that("numeric overrides apply to both forms and fields", {
   testthat::expect_identical(forms, "entry")
   fields <- dashboard_codebook_choices(dictionary, forms, "numeric", "age")
   testthat::expect_identical(unname(fields), "age")
+})
+
+testthat::test_that("DF08: codebook choices scope by source_id and prepared tables match", {
+  cb <- list(
+    form_dictionary = data.table::data.table(
+      source_id = c("screening", "study"),
+      form_name = c("intake", "intake"),
+      form_label = c("Screening Intake", "Clinical Intake")
+    ),
+    field_dictionary = data.table::data.table(
+      source_id = c("screening", "study", "study"),
+      form_name = c("intake", "intake", "intake"),
+      variable_field_name = c("site_code", "site_code", "weight_kg"),
+      field_label = c("Screening Site", "Clinical Site", "Weight"),
+      canonical_type = c("categorical", "categorical", "numeric")
+    ),
+    choice_dictionary = data.table::data.table(
+      source_id = c("screening", "study"),
+      form_name = c("intake", "intake"),
+      variable_field_name = c("site_code", "site_code"),
+      raw_code = c("2", "2"),
+      label = c("CGTRH", "Mbagathi"),
+      choice_order = c(1L, 1L)
+    ),
+    export_column_dictionary = data.table::data.table(
+      source_id = c("screening", "study"),
+      form_name = c("intake", "intake"),
+      variable_field_name = c("site_code", "site_code"),
+      export_column = c("site_code", "site_code")
+    )
+  )
+
+  scr_cat <- dashboard_codebook_choices(
+    cb, form_name = "intake", kind = "categorical", source_id = "screening"
+  )
+  std_cat <- dashboard_codebook_choices(
+    cb, form_name = "intake", kind = "categorical", source_id = "study"
+  )
+  std_num <- dashboard_codebook_choices(
+    cb, form_name = "intake", kind = "numeric", source_id = "study"
+  )
+  scr_num <- dashboard_codebook_choices(
+    cb, form_name = "intake", kind = "numeric", source_id = "screening"
+  )
+  testthat::expect_true(grepl("Screening Site", names(scr_cat)[[1L]]))
+  testthat::expect_true(grepl("Clinical Site", names(std_cat)[[1L]]))
+  testthat::expect_identical(unname(std_num), "weight_kg")
+  testthat::expect_length(scr_num, 0L)
+
+  # Same site-filtered rows through prepared and legacy structures yield
+  # identical rule results, including valid empty result and missing table.
+  enrol_dt <- data.table::data.table(
+    site = c("Kilifi", "Kilifi"),
+    site_code = c("Kilifi", "Kilifi"),
+    date_enrol = as.Date(c("2026-12-01", "2026-12-02")),
+    screened_n = c(4L, 6L),
+    enrolled_n = c(2L, 3L)
+  )
+  empty_wl <- data.table::data.table(
+    site_code = character(),
+    case_id = character()
+  )
+  prep_obj <- list(
+    tables = list(
+      enrolment_by_site_day = enrol_dt,
+      missing_worklist = empty_wl
+    ),
+    codebook = cb
+  )
+  legacy_obj <- list(
+    tables = list(
+      enrolment_by_site_day = enrol_dt,
+      missing_worklist = empty_wl,
+      field_dictionary = cb$field_dictionary,
+      choice_dictionary = cb$choice_dictionary,
+      form_dictionary = cb$form_dictionary,
+      export_column_dictionary = cb$export_column_dictionary
+    )
+  )
+
+  t_prep <- resolve_prepared_dashboard_tables(prep_obj)
+  t_leg <- resolve_prepared_dashboard_tables(legacy_obj)
+  testthat::expect_true("field_dictionary" %in% names(t_prep))
+
+  rule_total <- list(
+    id = "enrol_total",
+    type = "totals",
+    screened_field = "screened_n",
+    enrolled_field = "enrolled_n"
+  )
+  rule_empty <- list(
+    id = "wl_table",
+    type = "site_totals",
+    screened_field = "screened_n",
+    enrolled_field = "enrolled_n"
+  )
+  r_prep <- evaluate_rule(rule_total, t_prep$enrolment_by_site_day)
+  r_leg <- evaluate_rule(rule_total, t_leg$enrolment_by_site_day)
+  testthat::expect_identical(r_prep$value, r_leg$value)
+  testthat::expect_equal(r_prep$value$enrolled, 5L)
+
+  e_prep <- evaluate_rule(rule_empty, t_prep$enrolment_by_site_day[0L])
+  e_leg <- evaluate_rule(rule_empty, t_leg$enrolment_by_site_day[0L])
+  testthat::expect_identical(e_prep$value, e_leg$value)
+  testthat::expect_equal(nrow(e_prep$value), 0L)
 })
 ```

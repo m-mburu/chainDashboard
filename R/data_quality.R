@@ -91,6 +91,8 @@ utils::globalVariables(c(
 #' @param kind `"categorical"` or `"numeric"`.
 #' @param extra_numeric_fields Optional character vector of `text` field names
 #'   that are numeric in practice even when REDCap omits a number validation.
+#' @param source_id Optional source identifier (for example `"screening"` or
+#'   `"study"`) used to match a specific source in multi-source codebooks.
 #' @return Named character vector (names = display labels, values = raw field
 #'   names), or an empty character vector when no matching fields exist.
 #' @export
@@ -98,7 +100,8 @@ utils::globalVariables(c(
 codebook_variable_choices <- function(fields_dt,
                                       form_name,
                                       kind = c("categorical", "numeric"),
-                                      extra_numeric_fields = character()) {
+                                      extra_numeric_fields = character(),
+                                      source_id = NULL) {
   canonical_type <- NULL
   kind <- match.arg(kind)
   if (!is.data.frame(fields_dt) || !nrow(fields_dt) ||
@@ -107,7 +110,14 @@ codebook_variable_choices <- function(fields_dt,
   }
 
   target_form <- as.character(form_name)[[1L]]
-  fdt <- data.table::as.data.table(fields_dt)[form_name == target_form]
+  fdt <- data.table::as.data.table(fields_dt)
+  if (!is.null(source_id) && length(source_id) == 1L &&
+      !is.na(source_id) && nzchar(source_id) &&
+      "source_id" %in% names(fdt)) {
+    target_src <- as.character(source_id)[[1L]]
+    fdt <- fdt[as.character(fdt$source_id) == target_src]
+  }
+  fdt <- fdt[form_name == target_form]
   if (!nrow(fdt)) {
     return(character())
   }

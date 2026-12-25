@@ -2,7 +2,7 @@
 % Please edit documentation in R/dashboard_study.R
 \name{dashboard_codebook_choices}
 \alias{dashboard_codebook_choices}
-\title{Choose dashboard forms or variables for one explorer}
+\title{Build eligible form or variable choices from a prepared codebook (DF08)}
 \usage{
 dashboard_codebook_choices(
   fields_dt,
@@ -10,28 +10,38 @@ dashboard_codebook_choices(
   kind = c("categorical", "numeric", "checkbox"),
   extra_numeric_fields = character(),
   choices_dt = NULL,
-  checkbox_groups = list()
+  checkbox_groups = list(),
+  source_id = NULL
 )
 }
 \arguments{
-\item{fields_dt}{Released field dictionary.}
+\item{fields_dt}{A \code{field_dictionary} data frame or a prepared \code{codebook}
+list containing \code{field_dictionary} and optional \code{choice_dictionary}.}
 
-\item{form_name}{One instrument or NULL to list eligible instruments.}
+\item{form_name}{Optional form ID. When \code{NULL}, returns eligible form IDs.}
 
-\item{kind}{Categorical, numeric, or checkbox explorer.}
+\item{kind}{One of \code{"categorical"}, \code{"numeric"}, or \code{"checkbox"}.}
 
-\item{extra_numeric_fields}{Text fields declared numeric by the study.}
+\item{extra_numeric_fields}{Optional character vector of extra numeric
+field names.}
 
-\item{choices_dt}{Optional released choice dictionary (used by \code{checkbox}).}
+\item{choices_dt}{Optional \code{choice_dictionary} table (inferred from
+\code{fields_dt$choice_dictionary} when a codebook list is passed).}
 
-\item{checkbox_groups}{Optional named list of declared checkbox groups.}
+\item{checkbox_groups}{Optional named list of Pattern B checkbox groups.}
+
+\item{source_id}{Optional source identifier (for example \code{"screening"} or
+\code{"study"}) to filter multi-source codebooks before building choices.}
 }
 \value{
-Eligible instrument names or labelled field choices in dictionary
-order. No eligible fields give an empty character vector.
+Character vector of eligible forms or named character vector of
+eligible variable choices.
 }
 \description{
-Choose dashboard forms or variables for one explorer
+Accepts either a \code{field_dictionary} data frame or a DF03a prepared
+\code{codebook} list (\code{form_dictionary}, \code{field_dictionary},
+\code{choice_dictionary}), optionally scoped to a single \code{source_id} so
+overlapping screening and clinical sources never collide.
 }
 \examples{
 dictionary <- data.frame(

@@ -8,7 +8,8 @@ codebook_variable_choices(
   fields_dt,
   form_name,
   kind = c("categorical", "numeric"),
-  extra_numeric_fields = character()
+  extra_numeric_fields = character(),
+  source_id = NULL
 )
 }
 \arguments{
@@ -20,6 +21,9 @@ codebook_variable_choices(
 
 \item{extra_numeric_fields}{Optional character vector of \code{text} field names
 that are numeric in practice even when REDCap omits a number validation.}
+
+\item{source_id}{Optional source identifier (for example \code{"screening"} or
+\code{"study"}) used to match a specific source in multi-source codebooks.}
 }
 \value{
 Named character vector (names = display labels, values = raw field

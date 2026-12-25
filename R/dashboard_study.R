@@ -229,11 +229,17 @@ chain_initialize_dashboard <- function(app_dir,
   if (!dir.create(project, showWarnings = FALSE)) {
     stop("Cannot create a new dashboard at ", project, call. = FALSE)
   }
-  for (folder in c("R", "data", "tests", "www")) {
-    if (!dir.create(file.path(project, folder))) {
+  # Create the approved Shiny study folder layout (DF14): data/prepared and
+  # data/reports beside R/, tests/ and www/ without requiring data/current.
+  for (folder in c("R", "data", "data/prepared", "data/reports", "tests", "www")) {
+    if (!dir.create(file.path(project, folder), recursive = TRUE,
+                    showWarnings = FALSE) &&
+        !dir.exists(file.path(project, folder))) {
       stop("Cannot create study folder ", folder, ".")
     }
   }
+  file.create(file.path(project, "data", "prepared", ".gitkeep"))
+  file.create(file.path(project, "data", "reports", ".gitkeep"))
 
   # Store the display title as data, including quotes and punctuation.
   settings <- list(
@@ -591,16 +597,26 @@ chain_validate_dashboard <- function(study_dir, tables = NULL, rules = NULL) {
   invisible(rules)
 }
 
-#' Choose dashboard forms or variables for one explorer
+#' Build eligible form or variable choices from a prepared codebook (DF08)
 #'
-#' @param fields_dt Released field dictionary.
-#' @param form_name One instrument or NULL to list eligible instruments.
-#' @param kind Categorical, numeric, or checkbox explorer.
-#' @param extra_numeric_fields Text fields declared numeric by the study.
-#' @param choices_dt Optional released choice dictionary (used by `checkbox`).
-#' @param checkbox_groups Optional named list of declared checkbox groups.
-#' @return Eligible instrument names or labelled field choices in dictionary
-#'   order. No eligible fields give an empty character vector.
+#' Accepts either a `field_dictionary` data frame or a DF03a prepared
+#' `codebook` list (`form_dictionary`, `field_dictionary`,
+#' `choice_dictionary`), optionally scoped to a single `source_id` so
+#' overlapping screening and clinical sources never collide.
+#'
+#' @param fields_dt A `field_dictionary` data frame or a prepared `codebook`
+#'   list containing `field_dictionary` and optional `choice_dictionary`.
+#' @param form_name Optional form ID. When `NULL`, returns eligible form IDs.
+#' @param kind One of `"categorical"`, `"numeric"`, or `"checkbox"`.
+#' @param extra_numeric_fields Optional character vector of extra numeric
+#'   field names.
+#' @param choices_dt Optional `choice_dictionary` table (inferred from
+#'   `fields_dt$choice_dictionary` when a codebook list is passed).
+#' @param checkbox_groups Optional named list of Pattern B checkbox groups.
+#' @param source_id Optional source identifier (for example `"screening"` or
+#'   `"study"`) to filter multi-source codebooks before building choices.
+#' @return Character vector of eligible forms or named character vector of
+#'   eligible variable choices.
 #' @export
 #'
 #' @examples
@@ -614,28 +630,121 @@ dashboard_codebook_choices <- function(fields_dt, form_name = NULL,
                                                 "checkbox"),
                                        extra_numeric_fields = character(),
                                        choices_dt = NULL,
-                                       checkbox_groups = list()) {
+                                       checkbox_groups = list(),
+                                       source_id = NULL) {
   kind <- match.arg(kind)
+  if (is.list(fields_dt) && !is.data.frame(fields_dt) &&
+      "field_dictionary" %in% names(fields_dt)) {
+    if (is.null(choices_dt) && "choice_dictionary" %in% names(fields_dt)) {
+      choices_dt <- fields_dt$choice_dictionary
+    }
+    fields_dt <- fields_dt$field_dictionary
+  }
+
+  if (!is.data.frame(fields_dt) || !nrow(fields_dt)) {
+    return(character())
+  }
+
+  fdt <- data.table::as.data.table(fields_dt)
+  if (!is.null(source_id) && length(source_id) == 1L &&
+      !is.na(source_id) && nzchar(source_id)) {
+    target_src <- as.character(source_id)[[1L]]
+    if ("source_id" %in% names(fdt)) {
+      fdt <- fdt[as.character(fdt$source_id) == target_src]
+    }
+    if (is.data.frame(choices_dt) && "source_id" %in% names(choices_dt)) {
+      cdt <- data.table::as.data.table(choices_dt)
+      choices_dt <- cdt[as.character(cdt$source_id) == target_src]
+    }
+  }
+  if (!nrow(fdt)) {
+    return(character())
+  }
+
   if (identical(kind, "checkbox")) {
     return(codebook_checkbox_choices(
-      fields_dt = fields_dt,
+      fields_dt = fdt,
       choices_dt = choices_dt,
       form_name = form_name,
-      checkbox_groups = checkbox_groups
+      checkbox_groups = checkbox_groups,
+      source_id = source_id
     ))
   }
   if (!is.null(form_name)) {
     return(codebook_variable_choices(
-      fields_dt, form_name, kind, extra_numeric_fields
+      fdt, form_name, kind, extra_numeric_fields,
+      source_id = source_id
     ))
   }
 
-  forms <- unique(as.character(fields_dt$form_name))
+  forms <- unique(as.character(fdt$form_name))
   Filter(function(form) {
     length(codebook_variable_choices(
-      fields_dt, form, kind, extra_numeric_fields
+      fdt, form, kind, extra_numeric_fields,
+      source_id = source_id
     )) > 0L
   }, forms)
+}
+
+#' Resolve a prepared dataset or table list for dashboard rule evaluation (DF08)
+#'
+#' Accepts a `chainDataPrep::read_study_datasets()` result, a legacy
+#' `chainDataPrep::read_release()` result, or a plain named list of data
+#' frames, attaches codebook dictionary tables when absent, and returns a
+#' path-independent named list of `data.table`s ready for [evaluate_rule()]
+#' and [build_report()].
+#'
+#' @param prepared Prepared dataset list, release list, or named list of
+#'   data frames.
+#' @return Named list of `data.table` objects keyed by table ID.
+#' @export
+#'
+resolve_prepared_dashboard_tables <- function(prepared) {
+  if (!is.list(prepared) || length(prepared) == 0L) {
+    stop("Supply a prepared dataset or named list of tables.", call. = FALSE)
+  }
+
+  raw_tables <- if ("tables" %in% names(prepared) &&
+                    is.list(prepared$tables)) {
+    prepared$tables
+  } else {
+    prepared
+  }
+
+  if (is.null(names(raw_tables)) || any(!nzchar(names(raw_tables)))) {
+    stop("Prepared dashboard tables must be a named list.", call. = FALSE)
+  }
+
+  out <- lapply(raw_tables, function(tbl) {
+    if (!is.data.frame(tbl)) {
+      stop("Every prepared dashboard table must be a data frame.",
+        call. = FALSE
+      )
+    }
+    if (data.table::is.data.table(tbl)) {
+      tbl
+    } else {
+      data.table::as.data.table(tbl)
+    }
+  })
+
+  # Rebuild dictionary tables from an attached DF03a codebook when not
+  # already present in the table list, keeping rule and explorer callers
+  # independent of storage layout.
+  cb <- prepared$codebook
+  if (is.list(cb)) {
+    cb_names <- c(
+      "form_dictionary", "field_dictionary",
+      "choice_dictionary", "export_column_dictionary"
+    )
+    for (nm in cb_names) {
+      if (!nm %in% names(out) && is.data.frame(cb[[nm]])) {
+        out[[nm]] <- data.table::as.data.table(cb[[nm]])
+      }
+    }
+  }
+
+  out
 }
 
 #' Summarise selected sites without adding percentages

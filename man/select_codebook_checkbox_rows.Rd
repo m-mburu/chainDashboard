@@ -9,7 +9,8 @@ select_codebook_checkbox_rows(
   form_name,
   target_id,
   sites = NULL,
-  checkbox_groups = list()
+  checkbox_groups = list(),
+  source_id = NULL
 )
 }
 \arguments{
@@ -23,6 +24,9 @@ select_codebook_checkbox_rows(
 \item{sites}{Optional character vector of sites to keep, or \code{NULL}.}
 
 \item{checkbox_groups}{Optional named list of declared checkbox groups.}
+
+\item{source_id}{Optional source identifier matching \code{eval_dt$source_id}
+when multiple sources share a form or field name.}
 }
 \value{
 Deduplicated \code{data.table}, or \code{NULL} when \code{eval_dt} is empty.

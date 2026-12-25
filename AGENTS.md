@@ -1,5 +1,15 @@
 # chainDashboard contributor instructions
 
+## Routine study files
+
+Use named study files for routine monitoring and reporting. All study
+sites have approval before work starts. Use the configured site roster.
+Use the original dictionaries to derive field rules. Record confirmed
+exceptions in `study.yml`. Keep setup history private.
+Check source mappings and user access. Explain each study decision and
+its effect. Keep extraction, preparation and reporting separate. Make
+historical copies optional.
+
 `chainDashboard` provides study rules and prepared dashboard results. Study
 event schedules and thresholds come from validated metadata. The Shiny app
 owns authentication, reactive inputs, downloads and browser behaviour.
