@@ -421,6 +421,23 @@ testthat::test_that("legacy presentations become stable dashboard components",
     class = "chain_metadata_error"
   )
 
+  # Legacy flowchart and calendar placements compile cleanly for compatibility
+  # while preserving legacy_ui_type (new flowcharts will use Mermaid).
+  compat <- prepared
+  compat$present_rules$ui_type[[1L]] <- "flowchart"
+  compat$present_rules$ui_type[[2L]] <- "calendar"
+  compiled_compat <- compile_legacy_dashboard(compat, title = "Example study")
+  comp_list <- unlist(
+    lapply(compiled_compat$views, function(v) v$components),
+    recursive = FALSE
+  )
+  ui_by_type <- stats::setNames(
+    vapply(comp_list, function(c) c$type, character(1L)),
+    vapply(comp_list, function(c) c$legacy_ui_type, character(1L))
+  )
+  testthat::expect_identical(unname(ui_by_type[["flowchart"]]), "plot")
+  testthat::expect_identical(unname(ui_by_type[["calendar"]]), "table")
+
   invalid <- prepared
   invalid$present_rules$ui_type[[1L]] <- "Map"
   testthat::expect_error(

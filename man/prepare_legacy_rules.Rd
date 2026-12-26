@@ -4,13 +4,18 @@
 \alias{prepare_legacy_rules}
 \title{Select the active rules and their metadata from legacy tables}
 \usage{
-prepare_legacy_rules(rules_data)
+prepare_legacy_rules(rules_data, on_conflict = c("error", "review"))
 }
 \arguments{
-\item{rules_data}{Named list with \code{process_rules} (\code{id}, \code{rule_name},
-\code{status}), \code{present_rules} (\code{page}, \code{subpage}, \code{tab}, \code{rule_name}) and
-\code{process_details} (\code{rule_id}, \code{rule_type}). Each is a data frame for
-the same authorised project with ordinary vector or list columns.}
+\item{rules_data}{Named list with \code{process_rules}, \code{present_rules}, and
+\code{process_details} data frames.}
+
+\item{on_conflict}{How to handle a displayed \code{rule_name} with conflicting
+active \code{process_rules} definitions: \code{"error"} (default) stops with an
+error; \code{"review"} (LC04/LC06/LC07) never picks a first row, records the
+conflict in \code{conflicts}, preserves every distinct placement, and marks
+each ambiguous placement with \code{review_reason} so Shiny shows
+\strong{In process} while unambiguous placements still compile.}
 }
 \value{
 A list of three data.tables in input order. Presentations retain

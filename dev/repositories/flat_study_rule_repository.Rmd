@@ -467,12 +467,37 @@ legacy_card_rows <- function(cards, project_id, datasets, off_key) {
     as.character(jsonlite::toJSON(values, auto_unbox = TRUE))
   }, character(1))
   namespaced <- paste0("chain_v2_", cards$card_id)
-  if (anyDuplicated(tolower(namespaced)) ||
-      any(nchar(namespaced) > 200L) || any(nchar(metadata) > 1000L) ||
-      any(nchar(cards$fields) > 1000L) || any(nchar(cards$card_title) > 500L) ||
-      any(nchar(cards$section) > 200L) || any(nchar(cards$view_id) > 200L) ||
-      any(nchar(cards$view_title) > 200L)) {
-    stop("Card names conflict or exceed legacy column limits.")
+  if (anyDuplicated(tolower(namespaced))) {
+    dup_idx <- which(duplicated(tolower(namespaced)))[[1L]]
+    stop(
+      "Card name collation collision for card '", cards$card_id[[dup_idx]],
+      "' (rule_name '", namespaced[[dup_idx]], "').",
+      call. = FALSE
+    )
+  }
+
+  # Check every encoded column against the fixed MySQL varchar limits and
+  # identify the exact card, column, actual size, and limit on overflow (VC01).
+  limit_checks <- list(
+    list(col = "rule_name", vals = namespaced, limit = 200L),
+    list(col = "meta_data", vals = metadata, limit = 1000L),
+    list(col = "return_fields", vals = cards$fields, limit = 1000L),
+    list(col = "title", vals = cards$card_title, limit = 500L),
+    list(col = "page", vals = cards$section, limit = 200L),
+    list(col = "tab", vals = cards$view_id, limit = 200L),
+    list(col = "subpage", vals = cards$view_title, limit = 200L)
+  )
+  for (chk in limit_checks) {
+    sizes <- nchar(chk$vals, type = "chars")
+    over <- which(sizes > chk$limit)
+    if (length(over) > 0L) {
+      i <- over[[1L]]
+      stop(
+        "Card '", cards$card_id[[i]], "' exceeds legacy column limit for ",
+        chk$col, " (actual=", sizes[[i]], ", limit=", chk$limit, ").",
+        call. = FALSE
+      )
+    }
   }
   process <- data.frame(
     project_id = project_id, rule_name = namespaced, dataset = local$id[index],
@@ -597,4 +622,353 @@ testthat::test_that("native cards survive legacy storage by project", {
   cards$fields <- strrep("x", 1001)
   testthat::expect_error(legacy_card_rows(cards, 2L, datasets, 3L))
 })
+```
+
+# Active study rules view and CSV export (RS06)
+
+These helpers prepare the worker's loaded rule catalogue for read-only
+inspection and CSV download by authorised data managers, preserving placement
+rows, enforcing view scope, flagging missing descriptions, and protecting
+spreadsheet users from formula execution.
+
+```{r function-study_rules_view}
+#' Compute a deterministic SHA-256 checksum for a loaded rules catalogue
+#'
+#' Used when a rule source (such as local CSV or `legacy_cards`) does not
+#' supply a database revision number, so screen and CSV downloads share a
+#' verifiable fingerprint of the loaded rules.
+#'
+#' @param rules Data frame of loaded dashboard rules.
+#' @return Single character SHA-256 hex digest.
+#' @examples
+#' cards <- data.frame(
+#'   section = "Home", view_id = "counts", view_title = "Counts",
+#'   card_id = "total", card_title = "Total", type = "total",
+#'   dataset = "daily", date_field = "day", where = "", fields = "n",
+#'   note = "", stringsAsFactors = FALSE
+#' )
+#' study_rules_checksum(cards)
+#' @export
+#' @filename study_rule_repository
+study_rules_checksum <- function(rules) {
+  if (!is.data.frame(rules)) {
+    stop("Supply rules as a data.frame.", call. = FALSE)
+  }
+  df <- as.data.frame(rules, stringsAsFactors = FALSE)
+  for (nm in names(df)) {
+    df[[nm]] <- as.character(df[[nm]])
+    df[[nm]][is.na(df[[nm]])] <- ""
+  }
+  rownames(df) <- NULL
+  digest::digest(df, algo = "sha256")
+}
+
+#' Describe a card calculation type in plain language
+#'
+#' @param card_type Single character card type.
+#' @param note Single character card note.
+#' @param custom_desc Optional named character vector of custom descriptions.
+#' @return Named list with `summary` and `status` (`"ok"` or
+#'   `"review_missing_description"`).
+#' @noRd
+#' @filename study_rule_repository
+.describe_rule_calculation <- function(card_type, note, custom_desc = NULL) {
+  standard_labels <- c(
+    total = "Sum of dated indicator values in the selected period",
+    headline_sum = "Total across selected sites",
+    headline_count = "Count of matching records in the selected period",
+    table = "Summary or worklist table from the prepared dataset",
+    weekly_table = "Weekly totals aggregated from the selected date range",
+    enrolment_curve = "Cumulative enrolment curve by site and date",
+    maternal_curve = "Cumulative maternal enrolment curve by site and date",
+    study_summary = "Site-level study summary table",
+    study_characteristics = "Baseline participant characteristics summary",
+    filtered_worklist = "Filterable query worklist from prepared cases",
+    sample_completeness_table = "Clinical-to-laboratory sample completeness table",
+    sample_completeness_plot = "Clinical-to-laboratory sample completeness chart",
+    histogram = "Distribution histogram for numeric values",
+    boxplot = "Distribution boxplot by group",
+    scatter = "Scatter plot comparing two numeric fields",
+    category_summary = "Categorical counts and percentages",
+    sign_summary = "Clinical sign prevalence summary",
+    admission_profile = "Admission clinical profile summary",
+    birth_weight_bands = "Birth-weight band distribution",
+    codebook_num_summary = "Dictionary-driven numeric summary table",
+    codebook_num_overall = "Dictionary-driven overall numeric distribution",
+    codebook_num_by_site = "Dictionary-driven numeric distribution by site",
+    codebook_cat_summary = "Dictionary-driven categorical summary table",
+    codebook_cat_overall = "Dictionary-driven overall categorical chart",
+    codebook_cat_by_site = "Dictionary-driven categorical chart by site",
+    codebook_cb_summary = "Dictionary-driven checkbox summary table",
+    codebook_cb_overall = "Dictionary-driven checkbox prevalence chart",
+    codebook_cb_by_site = "Dictionary-driven checkbox prevalence by site",
+    codebook_cb_combinations = "Dictionary-driven checkbox combination summary"
+  )
+  ct <- tolower(trimws(as.character(card_type %||% "")))
+  nt <- trimws(as.character(note %||% ""))
+  if (!is.null(custom_desc) && ct %in% names(custom_desc) &&
+      nzchar(trimws(as.character(custom_desc[[ct]])))) {
+    return(list(
+      summary = trimws(as.character(custom_desc[[ct]])),
+      status = "ok"
+    ))
+  }
+  if (ct %in% names(standard_labels)) {
+    return(list(summary = unname(standard_labels[[ct]]), status = "ok"))
+  }
+  if (nzchar(nt)) {
+    return(list(
+      summary = paste0("Custom calculation (", ct, "): ", nt),
+      status = "ok"
+    ))
+  }
+  list(
+    summary = paste0(
+      "Custom calculation (", ct, ") - plain-language description needed"
+    ),
+    status = "review_missing_description"
+  )
+}
+
+#' Prepare active study rules for read-only display and CSV export
+#'
+#' Formats the worker's loaded rule catalogue in the standard 11-column CSV
+#' order plus placement and plain-language calculation metadata. Preserves
+#' one row per displayed placement, filters strictly to `permitted_views`,
+#' excludes executable code, credentials, and participant columns, and flags
+#' custom calculations lacking a plain-language description.
+#'
+#' @param rules Data frame of active rules loaded by the worker.
+#' @param permitted_views Optional character vector of `view_id` values
+#'   permitted for the current user session. When `NULL`, all rows in `rules`
+#'   are retained. When `character(0)`, returns an empty typed table.
+#' @param custom_descriptions Optional named character vector mapping custom
+#'   `type` values to plain-language explanations.
+#' @return A `data.frame` with columns `section`, `view_id`, `view_title`,
+#'   `card_id`, `card_title`, `type`, `dataset`, `date_field`, `where`,
+#'   `fields`, `note`, `rule_id`, `placement_id`, `calculation_summary`, and
+#'   `description_status`.
+#' @examples
+#' cards <- data.frame(
+#'   section = c("Home", "Lab Reports"),
+#'   view_id = c("home_headlines", "lab_summary"),
+#'   view_title = c("Study indicators", "Lab summary"),
+#'   card_id = c("enrolled_total", "lab_total"),
+#'   card_title = c("Enrolled", "Lab total"),
+#'   type = c("total", "custom_lab_metric"),
+#'   dataset = c("enrolment_by_site_day", "registered_cultures"),
+#'   date_field = c("date_enrol", ""),
+#'   where = c("", ""),
+#'   fields = c("enrolled_n", "blood_culture_linked_n"),
+#'   note = c("Dated enrolments.", ""),
+#'   stringsAsFactors = FALSE
+#' )
+#' prepare_study_rules_view(cards, permitted_views = "home_headlines")
+#' @export
+#' @filename study_rule_repository
+prepare_study_rules_view <- function(rules,
+                                     permitted_views = NULL,
+                                     custom_descriptions = NULL) {
+  if (!is.data.frame(rules)) {
+    stop("Supply rules as a data.frame.", call. = FALSE)
+  }
+  base_cols <- c(
+    "section", "view_id", "view_title", "card_id", "card_title",
+    "type", "dataset", "date_field", "where", "fields", "note"
+  )
+  out_cols <- c(
+    base_cols,
+    "rule_id", "placement_id", "calculation_summary", "description_status"
+  )
+  empty_df <- as.data.frame(
+    stats::setNames(
+      replicate(length(out_cols), character(0L), simplify = FALSE),
+      out_cols
+    ),
+    stringsAsFactors = FALSE
+  )
+
+  df <- as.data.frame(rules, stringsAsFactors = FALSE)
+  if (nrow(df) == 0L) {
+    return(empty_df)
+  }
+
+  # Extract only approved base and placement columns, never code_chunk,
+  # credentials, or participant fields.
+  get_col <- function(name, fallback = rep("", nrow(df))) {
+    if (name %in% names(df)) {
+      vals <- as.character(df[[name]])
+      vals[is.na(vals)] <- ""
+      vals
+    } else {
+      as.character(fallback)
+    }
+  }
+
+  out <- data.frame(
+    section = get_col("section"),
+    view_id = get_col("view_id"),
+    view_title = get_col("view_title"),
+    card_id = get_col("card_id"),
+    card_title = get_col("card_title"),
+    type = get_col("type"),
+    dataset = get_col("dataset"),
+    date_field = get_col("date_field"),
+    where = get_col("where"),
+    fields = get_col("fields"),
+    note = get_col("note"),
+    stringsAsFactors = FALSE
+  )
+  out$rule_id <- if ("rule_id" %in% names(df)) {
+    r_id <- get_col("rule_id")
+    ifelse(nzchar(r_id), r_id, out$card_id)
+  } else {
+    out$card_id
+  }
+  out$placement_id <- if ("placement_id" %in% names(df)) {
+    get_col("placement_id")
+  } else if ("order_id" %in% names(df)) {
+    get_col("order_id")
+  } else {
+    as.character(seq_len(nrow(out)))
+  }
+
+  # Apply view permissions before description formatting and display/export.
+  if (!is.null(permitted_views)) {
+    allowed <- as.character(permitted_views)
+    keep <- out$view_id %in% allowed
+    out <- out[keep, , drop = FALSE]
+    rownames(out) <- NULL
+  }
+  if (nrow(out) == 0L) {
+    return(empty_df)
+  }
+
+  desc_list <- lapply(seq_len(nrow(out)), function(i) {
+    .describe_rule_calculation(
+      out$type[[i]],
+      out$note[[i]],
+      custom_descriptions
+    )
+  })
+  out$calculation_summary <- vapply(
+    desc_list, function(x) x$summary, character(1L)
+  )
+  out$description_status <- vapply(
+    desc_list, function(x) x$status, character(1L)
+  )
+
+  out[, out_cols, drop = FALSE]
+}
+
+#' Neutralise spreadsheet formula triggers and serialise active rules to CSV
+#'
+#' Protects spreadsheet users from CSV formula injection by prefixing values
+#' beginning with `=`, `+`, `-`, `@`, tab, or carriage return with a leading
+#' apostrophe (`'`), while preserving text identifiers.
+#'
+#' @param rules_view Data frame returned by [prepare_study_rules_view()].
+#' @param path Optional file path to write the UTF-8 CSV. When `NULL`, returns
+#'   the CSV text as a single character scalar.
+#' @return Character scalar of CSV text (invisibly when `path` is supplied).
+#' @examples
+#' cards <- data.frame(
+#'   section = "Home", view_id = "v1", view_title = "Home",
+#'   card_id = "001", card_title = "=SUM(A1:A2)", type = "total",
+#'   dataset = "daily", date_field = "day", where = "", fields = "n",
+#'   note = "", stringsAsFactors = FALSE
+#' )
+#' csv_txt <- format_study_rules_csv(prepare_study_rules_view(cards))
+#' grepl("'=SUM", csv_txt, fixed = TRUE)
+#' @export
+#' @filename study_rule_repository
+format_study_rules_csv <- function(rules_view, path = NULL) {
+  if (!is.data.frame(rules_view)) {
+    stop("Supply rules_view as a data.frame.", call. = FALSE)
+  }
+  safe <- as.data.frame(rules_view, stringsAsFactors = FALSE)
+  # Neutralise spreadsheet formula execution on any leading trigger character.
+  sanitise_cell <- function(vec) {
+    chr <- as.character(vec)
+    chr[is.na(chr)] <- ""
+    needs_guard <- grepl("^[=+\\-@\t\r]", chr, perl = TRUE)
+    chr[needs_guard] <- paste0("'", chr[needs_guard])
+    chr
+  }
+  for (nm in names(safe)) {
+    safe[[nm]] <- sanitise_cell(safe[[nm]])
+  }
+
+  con <- textConnection("csv_lines", "w", local = TRUE)
+  on.exit(close(con), add = TRUE)
+  utils::write.csv(safe, file = con, row.names = FALSE, na = "")
+  csv_text <- paste0(paste(csv_lines, collapse = "\n"), "\n")
+
+  if (!is.null(path)) {
+    writeBin(charToRaw(enc2utf8(csv_text)), path)
+    return(invisible(csv_text))
+  }
+  csv_text
+}
+```
+
+```{r tests-study_rules_view}
+testthat::test_that(
+  "RS06 prepare_study_rules_view and format_study_rules_csv protect exports",
+  {
+    # Two placements of the same rule across two views, plus a custom rule
+    # missing a description and a formula-injection title.
+    cards <- data.frame(
+      section = c("Home", "Lab Reports", "Restricted"),
+      view_id = c("home_headlines", "lab_summary", "admin_only"),
+      view_title = c("Home", "Lab summary", "Admin"),
+      card_id = c("001", "001", "002"),
+      card_title = c("=SUM(A1:A2)", "Lab placement", "Restricted card"),
+      type = c("total", "custom_metric", "table"),
+      dataset = c("daily", "cultures", "secret_tbl"),
+      date_field = c("date_enrol", "", ""),
+      where = c("", "box_color=blue", ""),
+      fields = c("enrolled_n", "linked_n", "n"),
+      note = c("Dated enrolments.", "", "Admin only."),
+      rule_id = c("R14", "R14", "R99"),
+      placement_id = c("866", "867", "900"),
+      code_chunk = c("system('rm -rf /')", "secret_sql", "x"),
+      stringsAsFactors = FALSE
+    )
+
+    view <- prepare_study_rules_view(
+      cards,
+      permitted_views = c("home_headlines", "lab_summary")
+    )
+
+    # Restricted view excluded; both placements of rule R14 preserved;
+    # code_chunk stripped; leading-zero card_id preserved.
+    testthat::expect_identical(nrow(view), 2L)
+    testthat::expect_identical(view$rule_id, c("R14", "R14"))
+    testthat::expect_identical(view$placement_id, c("866", "867"))
+    testthat::expect_identical(view$card_id, c("001", "001"))
+    testthat::expect_false("code_chunk" %in% names(view))
+    testthat::expect_identical(
+      view$description_status,
+      c("ok", "review_missing_description")
+    )
+
+    # Formula injection neutralised in CSV output.
+    csv_txt <- format_study_rules_csv(view)
+    testthat::expect_true(grepl("'=SUM\\(A1:A2\\)", csv_txt))
+    testthat::expect_false(grepl("code_chunk|secret_tbl", csv_txt))
+
+    # Empty permitted views produces a typed 0-row table and header-only CSV.
+    empty_view <- prepare_study_rules_view(cards, permitted_views = character())
+    testthat::expect_identical(nrow(empty_view), 0L)
+    testthat::expect_true(grepl("^\"section\",\"view_id\"", format_study_rules_csv(empty_view)))
+
+    # Checksum changes when a card title changes.
+    c1 <- study_rules_checksum(cards)
+    cards2 <- cards
+    cards2$card_title[[1L]] <- "Updated title"
+    c2 <- study_rules_checksum(cards2)
+    testthat::expect_false(identical(c1, c2))
+  }
+)
 ```

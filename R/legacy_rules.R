@@ -30,6 +30,14 @@
 #'   This function keeps that choice only when the duplicate calculations and
 #'   their ordered settings are identical, so a difference that would change
 #'   a displayed number is reported instead of hidden.
+#' @param rules_data Named list with `process_rules`, `present_rules`, and
+#'   `process_details` data frames.
+#' @param on_conflict How to handle a displayed `rule_name` with conflicting
+#'   active `process_rules` definitions: `"error"` (default) stops with an
+#'   error; `"review"` (LC04/LC06/LC07) never picks a first row, records the
+#'   conflict in `conflicts`, preserves every distinct placement, and marks
+#'   each ambiguous placement with `review_reason` so Shiny shows
+#'   **In process** while unambiguous placements still compile.
 #' @export
 #'
 #' @examples
@@ -41,7 +49,9 @@
 #'   process_details = data.frame(rule_id = 1L, rule_type = "input")
 #' )
 #' prepare_legacy_rules(rules_data)
-prepare_legacy_rules <- function(rules_data) {
+prepare_legacy_rules <- function(rules_data,
+                                 on_conflict = c("error", "review")) {
+  on_conflict <- match.arg(on_conflict)
   # The app fetches project-scoped tables. Validate their shape before
   # converting them, since matrix columns may expand during conversion.
   # A matrix column would become several columns and break the later key
@@ -113,9 +123,11 @@ prepare_legacy_rules <- function(rules_data) {
   # The first row wins because presentation rows appear in configured order.
   present_rows <- which(presentations[["rule_name"]] %in% active_names)
   active_presentations <- presentations[present_rows]
-  active_presentations <- unique(active_presentations, by = presentation_key)
+  if (identical(on_conflict, "error")) {
+    active_presentations <- unique(active_presentations, by = presentation_key)
+  }
 
-  display_names <- active_presentations[["rule_name"]]
+  display_names <- unique(active_presentations[["rule_name"]])
   repeated_names <- unique(active_names[duplicated(active_names)])
   shared_names <- intersect(repeated_names, display_names)
   definition_columns <- setdiff(names(active_process), c("id", "status"))
@@ -126,6 +138,8 @@ prepare_legacy_rules <- function(rules_data) {
   # and its ordered input settings agree across the candidate rules. The
   # order of the detail rows matters, because two date inputs in a different
   # order would apply the same values to different fields.
+  conflict_rows <- list()
+  conflicting_names <- character()
   for (rule_name in shared_names) {
     candidates <- which(active_names == rule_name)
     first <- candidates[[1L]]
@@ -133,6 +147,7 @@ prepare_legacy_rules <- function(rules_data) {
     first_detail_rows <- which(detail_ids == active_ids[[first]])
     input_settings <- details[first_detail_rows, detail_columns, with = FALSE]
 
+    has_conflict <- FALSE
     for (candidate in candidates[-1L]) {
       other_definition <- active_process[candidate, definition_columns,
                                          with = FALSE]
@@ -141,17 +156,128 @@ prepare_legacy_rules <- function(rules_data) {
                                 with = FALSE]
       if (!identical(as.list(definition), as.list(other_definition)) ||
           !identical(as.list(input_settings), as.list(other_settings))) {
+        has_conflict <- TRUE
+        break
+      }
+    }
+    if (has_conflict) {
+      if (identical(on_conflict, "error")) {
         stop_metadata_error(
           "Displayed rule ", rule_name, " has conflicting active process IDs: ",
           paste(active_ids[candidates], collapse = ", "), "."
         )
       }
+      conflicting_names <- c(conflicting_names, rule_name)
+      cand_ds <- if ("dataset" %in% names(active_process)) {
+        paste(
+          unique(as.character(active_process[["dataset"]][candidates])),
+          collapse = ", "
+        )
+      } else {
+        ""
+      }
+      rn_target <- rule_name
+      pres_ids <- if ("id" %in% names(active_presentations)) {
+        paste(
+          as.character(active_presentations[["id"]][
+            active_presentations[["rule_name"]] == rn_target
+          ]),
+          collapse = ", "
+        )
+      } else {
+        ""
+      }
+      conflict_rows[[length(conflict_rows) + 1L]] <- data.table::data.table(
+        rule_name = rule_name,
+        candidate_process_ids = paste(active_ids[candidates], collapse = ", "),
+        candidate_datasets = cand_ds,
+        presentation_ids = pres_ids,
+        reason = paste0(
+          "Ambiguous active legacy rule '", rule_name,
+          "' (conflicting process IDs: ",
+          paste(active_ids[candidates], collapse = ", "), ")."
+        )
+      )
     }
   }
 
-  # `match()` pairs each displayed name with the first active ID of that
-  # name, keeping the presentation order unchanged.
-  display_process_ids <- active_ids[match(display_names, active_names)]
+  # In review mode, deduplicate only unambiguous placements on presentation_key
+  # while keeping every distinct placement of a conflicting rule_name visible
+  # as In process (LC06/LC07).
+  if (identical(on_conflict, "review")) {
+    is_conf_pres <- active_presentations[["rule_name"]] %in% conflicting_names
+    unambig_pres <- unique(active_presentations[!is_conf_pres],
+                           by = presentation_key)
+    conf_pres <- active_presentations[is_conf_pres]
+    if (nrow(conf_pres) > 0L && "id" %in% names(conf_pres)) {
+      conf_pres <- unique(conf_pres, by = "id")
+    }
+    active_presentations <- data.table::rbindlist(
+      list(unambig_pres, conf_pres),
+      use.names = TRUE,
+      fill = TRUE
+    )
+    if ("order_id" %in% names(active_presentations)) {
+      data.table::setorderv(active_presentations, "order_id", na.last = TRUE)
+    }
+  }
+
+  # `match()` pairs each unambiguous displayed name with the first active ID
+  # of that name, keeping the presentation order unchanged. Conflicting
+  # placements receive review placeholder IDs instead of an accidental first
+  # row match.
+  pres_rule_names <- active_presentations[["rule_name"]]
+  display_process_ids <- active_ids[match(pres_rule_names, active_names)]
+  if (identical(on_conflict, "review") && length(conflicting_names) > 0L) {
+    if (!"review_reason" %in% names(active_process)) {
+      data.table::set(active_process, j = "review_reason", value = NA_character_)
+    }
+    conf_tbl <- data.table::rbindlist(conflict_rows, use.names = TRUE)
+    placeholders <- list()
+    for (idx in which(pres_rule_names %in% conflicting_names)) {
+      rn <- pres_rule_names[[idx]]
+      pid_label <- if ("id" %in% names(active_presentations) &&
+                       !is.na(active_presentations[["id"]][[idx]])) {
+        as.character(active_presentations[["id"]][[idx]])
+      } else {
+        as.character(idx)
+      }
+      ph_id <- paste0("review_placement_", pid_label)
+      display_process_ids[[idx]] <- ph_id
+      reason_txt <- conf_tbl[conf_tbl[["rule_name"]] == rn][["reason"]][[1L]]
+      ph_row <- active_process[1L]
+      for (col in names(ph_row)) {
+        if (is.character(ph_row[[col]])) {
+          data.table::set(ph_row, j = col, value = "")
+        } else if (is.integer(ph_row[[col]])) {
+          data.table::set(ph_row, j = col, value = NA_integer_)
+        } else if (is.numeric(ph_row[[col]])) {
+          data.table::set(ph_row, j = col, value = NA_real_)
+        }
+      }
+      data.table::set(ph_row, j = "id", value = ph_id)
+      data.table::set(ph_row, j = "rule_name", value = rn)
+      data.table::set(ph_row, j = "status", value = "On")
+      if ("rule_type" %in% names(ph_row)) {
+        data.table::set(ph_row, j = "rule_type", value = "summary")
+      }
+      if ("use_custom_code" %in% names(ph_row)) {
+        data.table::set(ph_row, j = "use_custom_code", value = 0L)
+      }
+      data.table::set(ph_row, j = "review_reason", value = reason_txt)
+      placeholders[[length(placeholders) + 1L]] <- ph_row
+    }
+    if (!is.character(active_process[["id"]])) {
+      data.table::set(
+        active_process, j = "id", value = as.character(active_process[["id"]])
+      )
+    }
+    active_process <- data.table::rbindlist(
+      c(list(active_process), placeholders),
+      use.names = TRUE,
+      fill = TRUE
+    )
+  }
   data.table::set(
     active_presentations, j = "process_rule_id", value = display_process_ids
   )
@@ -163,9 +289,23 @@ prepare_legacy_rules <- function(rules_data) {
       details[["rule_type"]] %in% "global_input"
   )
 
-  list(
+  out <- list(
     process_rules = active_process,
     present_rules = active_presentations,
     process_details = details[detail_rows]
   )
+  if (identical(on_conflict, "review")) {
+    out$conflicts <- if (length(conflict_rows) > 0L) {
+      data.table::rbindlist(conflict_rows, use.names = TRUE)
+    } else {
+      data.table::data.table(
+        rule_name = character(),
+        candidate_process_ids = character(),
+        candidate_datasets = character(),
+        presentation_ids = character(),
+        reason = character()
+      )
+    }
+  }
+  out
 }

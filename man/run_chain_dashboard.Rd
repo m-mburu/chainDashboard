@@ -10,12 +10,13 @@ run_chain_dashboard(
   host = "127.0.0.1",
   port = 3845L,
   launch_browser = NULL,
-  ...
+  ...,
+  rules_from = NULL
 )
 }
 \arguments{
 \item{study_name}{Character scalar naming the study folder inside \code{app_dir}
-(for example \code{"neobac2"} or \code{"neokpn"}).}
+(for example \code{"neobac2v2"} or \code{"neokpnv2"}).}
 
 \item{app_dir}{Path to the \code{chainShiny} application directory containing
 \code{app.R}. Defaults to \code{"."}.}
@@ -30,12 +31,19 @@ port. Defaults to \code{3845L}.}
 \code{rstudioapi::viewer} inside RStudio and \code{interactive()} otherwise.}
 
 \item{...}{Additional arguments forwarded to \code{shiny::runApp()}.}
+
+\item{rules_from}{Optional named character scalar selecting the rule source
+for this launch only (\code{"csv"}, \code{"legacy_mysql"}, \code{"legacy_cards"},
+\code{"templates"}, \code{"mysql"}, or \code{"auto"}). Overrides \code{settings.yml} and
+\code{CHAIN_RULE_SOURCE} for this launch and is restored on exit.}
 }
 \value{
 Invisibly returns the result of \code{shiny::runApp()}.
 }
 \description{
-Sets \code{CHAIN_STUDY} for the duration of the call, validates that the target
-\code{chainShiny} directory and study settings or a legacy study script exist, and starts
-\code{shiny::runApp()}. Restores any prior \code{CHAIN_STUDY} value on exit.
+Sets \code{CHAIN_STUDY} (and optional per-launch \code{CHAIN_LAUNCH_RULE_SOURCE}) for
+the duration of the call, validates that the target \code{chainShiny} directory
+and study settings or a legacy study script exist, and starts
+\code{shiny::runApp()}. Restores any prior process environment values on normal
+exit or error.
 }

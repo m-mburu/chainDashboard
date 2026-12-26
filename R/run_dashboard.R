@@ -20,14 +20,128 @@ resolve_launch_browser <- function(launch_browser = NULL) {
   interactive()
 }
 
+#' Resolve the dashboard rule source using the RS01 precedence order
+#'
+#' Selects the active rule source for one study launch in this order:
+#' 1. Explicit per-launch `launch_arg` (`rules_from` in
+#'    [run_chain_dashboard()]).
+#' 2. Top-level `rules_from` in the study's `settings.yml` (`study_setting`).
+#' 3. Existing `CHAIN_RULE_SOURCE` environment variable (`env_var`).
+#' 4. `"auto"` default for older callers when all three are absent.
+#'
+#' Stops immediately on unknown, empty, or disallowed values so a worker
+#' never silently falls back to another rule source.
+#'
+#' @param launch_arg Optional character scalar from `rules_from` on launch.
+#' @param study_setting Optional character scalar from `settings.yml`.
+#' @param env_var Optional character scalar from `CHAIN_RULE_SOURCE`.
+#' @param allowed Character vector of rule sources permitted for this study.
+#' @param study_label Optional study name included in error messages.
+#' @return Named list with `source` (resolved character scalar) and
+#'   `selected_by` (`"launch_arg"`, `"study_setting"`, `"env_var"`, or
+#'   `"default"`).
+#' @examples
+#' resolve_rule_source(
+#'   launch_arg = "csv",
+#'   study_setting = "legacy_cards",
+#'   env_var = "mysql",
+#'   study_label = "neokpnv2"
+#' )
+#' @export
+#'
+resolve_rule_source <- function(launch_arg = NULL,
+                                study_setting = NULL,
+                                env_var = NULL,
+                                allowed = c(
+                                  "auto", "csv", "mysql",
+                                  "legacy_mysql", "legacy_cards",
+                                  "templates"
+                                ),
+                                study_label = NULL) {
+  known <- c(
+    "auto", "csv", "mysql", "legacy_mysql", "legacy_cards", "templates"
+  )
+  if (!is.character(allowed) || length(allowed) == 0L || anyNA(allowed)) {
+    stop("Supply allowed as a non-empty character vector.", call. = FALSE)
+  }
+  allowed <- unique(tolower(trimws(allowed)))
+  who <- if (!is.null(study_label) && nzchar(trimws(as.character(study_label)))) {
+    paste0(" for study '", trimws(as.character(study_label[[1L]])), "'")
+  } else {
+    ""
+  }
+
+  # Validate a candidate rule source and check study compatibility.
+  check_value <- function(raw, origin) {
+    if (!is.character(raw) || length(raw) != 1L || is.na(raw) ||
+        !nzchar(trimws(raw))) {
+      stop(
+        "Invalid empty rule source in ", origin, who,
+        ". Set rules_from to one of: ", paste(allowed, collapse = ", "), ".",
+        call. = FALSE
+      )
+    }
+    val <- tolower(trimws(raw))
+    if (!val %in% known) {
+      stop(
+        "Unknown rule source '", val, "' in ", origin, who,
+        ". Set rules_from to one of: ", paste(allowed, collapse = ", "), ".",
+        call. = FALSE
+      )
+    }
+    if (!val %in% allowed) {
+      stop(
+        "Rule source '", val, "' from ", origin, " is not permitted", who,
+        ". Allowed sources: ", paste(allowed, collapse = ", "),
+        ". Update rules_from or the study configuration.",
+        call. = FALSE
+      )
+    }
+    val
+  }
+
+  if (!is.null(launch_arg)) {
+    return(list(
+      source = check_value(launch_arg, "rules_from argument"),
+      selected_by = "launch_arg"
+    ))
+  }
+  if (!is.null(study_setting)) {
+    return(list(
+      source = check_value(study_setting, "settings.yml rules_from"),
+      selected_by = "study_setting"
+    ))
+  }
+  if (!is.null(env_var) &&
+      (!is.character(env_var) || length(env_var) != 1L || is.na(env_var) ||
+         nzchar(trimws(env_var)))) {
+    return(list(
+      source = check_value(env_var, "CHAIN_RULE_SOURCE"),
+      selected_by = "env_var"
+    ))
+  }
+
+  if (!"auto" %in% allowed) {
+    stop(
+      "Default rule source 'auto' is not permitted", who,
+      ". Set rules_from explicitly to one of: ",
+      paste(allowed, collapse = ", "), ".",
+      call. = FALSE
+    )
+  }
+  list(source = "auto", selected_by = "default")
+}
+
 #' Launch a CHAIN study Shiny dashboard
 #'
-#' Sets `CHAIN_STUDY` for the duration of the call, validates that the target
-#' `chainShiny` directory and study settings or a legacy study script exist, and starts
-#' `shiny::runApp()`. Restores any prior `CHAIN_STUDY` value on exit.
+#' Sets `CHAIN_STUDY` (and optional per-launch `CHAIN_LAUNCH_RULE_SOURCE`) for
+#' the duration of the call, validates that the target `chainShiny` directory
+#' and study settings or a legacy study script exist, and starts
+#' `shiny::runApp()`. Restores any prior process environment values on normal
+#' exit or error.
 #'
 #' @param study_name Character scalar naming the study folder inside `app_dir`
-#'   (for example `"neobac2"` or `"neokpn"`).
+#'   (for example `"neobac2v2"` or `"neokpnv2"`).
 #' @param app_dir Path to the `chainShiny` application directory containing
 #'   `app.R`. Defaults to `"."`.
 #' @param host IPv4 address on which Shiny listens. Defaults to `"127.0.0.1"`.
@@ -37,6 +151,10 @@ resolve_launch_browser <- function(launch_browser = NULL) {
 #'   `shiny::runApp(launch.browser = ...)`. When `NULL` (default), uses
 #'   `rstudioapi::viewer` inside RStudio and `interactive()` otherwise.
 #' @param ... Additional arguments forwarded to `shiny::runApp()`.
+#' @param rules_from Optional named character scalar selecting the rule source
+#'   for this launch only (`"csv"`, `"legacy_mysql"`, `"legacy_cards"`,
+#'   `"templates"`, `"mysql"`, or `"auto"`). Overrides `settings.yml` and
+#'   `CHAIN_RULE_SOURCE` for this launch and is restored on exit.
 #' @return Invisibly returns the result of `shiny::runApp()`.
 #' @export
 #'
@@ -45,7 +163,8 @@ run_chain_dashboard <- function(study_name,
                                 host = "127.0.0.1",
                                 port = 3845L,
                                 launch_browser = NULL,
-                                ...) {
+                                ...,
+                                rules_from = NULL) {
   if (!requireNamespace("shiny", quietly = TRUE)) {
     stop(
       "Package 'shiny' is required to launch a CHAIN dashboard.",
@@ -92,17 +211,40 @@ run_chain_dashboard <- function(study_name,
     port <- port_num
   }
 
+  if (!is.null(rules_from)) {
+    resolved_source <- resolve_rule_source(
+      launch_arg = rules_from,
+      study_label = study_name
+    )$source
+  } else {
+    resolved_source <- NULL
+  }
+
   browser_target <- resolve_launch_browser(launch_browser)
 
   previous_study <- Sys.getenv("CHAIN_STUDY", unset = NA_character_)
+  previous_launch_source <- Sys.getenv(
+    "CHAIN_LAUNCH_RULE_SOURCE",
+    unset = NA_character_
+  )
   on.exit({
     if (is.na(previous_study)) {
       Sys.unsetenv("CHAIN_STUDY")
     } else {
       Sys.setenv(CHAIN_STUDY = previous_study)
     }
+    if (is.na(previous_launch_source)) {
+      Sys.unsetenv("CHAIN_LAUNCH_RULE_SOURCE")
+    } else {
+      Sys.setenv(CHAIN_LAUNCH_RULE_SOURCE = previous_launch_source)
+    }
   }, add = TRUE)
   Sys.setenv(CHAIN_STUDY = study_name)
+  if (!is.null(resolved_source)) {
+    Sys.setenv(CHAIN_LAUNCH_RULE_SOURCE = resolved_source)
+  } else {
+    Sys.unsetenv("CHAIN_LAUNCH_RULE_SOURCE")
+  }
 
   invisible(shiny::runApp(
     appDir = app_root,

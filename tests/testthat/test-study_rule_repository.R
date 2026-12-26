@@ -129,3 +129,62 @@ testthat::test_that("native cards survive legacy storage by project", {
   cards$fields <- strrep("x", 1001)
   testthat::expect_error(legacy_card_rows(cards, 2L, datasets, 3L))
 })
+
+testthat::test_that(
+  "RS06 prepare_study_rules_view and format_study_rules_csv protect exports",
+  {
+    # Two placements of the same rule across two views, plus a custom rule
+    # missing a description and a formula-injection title.
+    cards <- data.frame(
+      section = c("Home", "Lab Reports", "Restricted"),
+      view_id = c("home_headlines", "lab_summary", "admin_only"),
+      view_title = c("Home", "Lab summary", "Admin"),
+      card_id = c("001", "001", "002"),
+      card_title = c("=SUM(A1:A2)", "Lab placement", "Restricted card"),
+      type = c("total", "custom_metric", "table"),
+      dataset = c("daily", "cultures", "secret_tbl"),
+      date_field = c("date_enrol", "", ""),
+      where = c("", "box_color=blue", ""),
+      fields = c("enrolled_n", "linked_n", "n"),
+      note = c("Dated enrolments.", "", "Admin only."),
+      rule_id = c("R14", "R14", "R99"),
+      placement_id = c("866", "867", "900"),
+      code_chunk = c("system('rm -rf /')", "secret_sql", "x"),
+      stringsAsFactors = FALSE
+    )
+
+    view <- prepare_study_rules_view(
+      cards,
+      permitted_views = c("home_headlines", "lab_summary")
+    )
+
+    # Restricted view excluded; both placements of rule R14 preserved;
+    # code_chunk stripped; leading-zero card_id preserved.
+    testthat::expect_identical(nrow(view), 2L)
+    testthat::expect_identical(view$rule_id, c("R14", "R14"))
+    testthat::expect_identical(view$placement_id, c("866", "867"))
+    testthat::expect_identical(view$card_id, c("001", "001"))
+    testthat::expect_false("code_chunk" %in% names(view))
+    testthat::expect_identical(
+      view$description_status,
+      c("ok", "review_missing_description")
+    )
+
+    # Formula injection neutralised in CSV output.
+    csv_txt <- format_study_rules_csv(view)
+    testthat::expect_true(grepl("'=SUM\\(A1:A2\\)", csv_txt))
+    testthat::expect_false(grepl("code_chunk|secret_tbl", csv_txt))
+
+    # Empty permitted views produces a typed 0-row table and header-only CSV.
+    empty_view <- prepare_study_rules_view(cards, permitted_views = character())
+    testthat::expect_identical(nrow(empty_view), 0L)
+    testthat::expect_true(grepl("^\"section\",\"view_id\"", format_study_rules_csv(empty_view)))
+
+    # Checksum changes when a card title changes.
+    c1 <- study_rules_checksum(cards)
+    cards2 <- cards
+    cards2$card_title[[1L]] <- "Updated title"
+    c2 <- study_rules_checksum(cards2)
+    testthat::expect_false(identical(c1, c2))
+  }
+)

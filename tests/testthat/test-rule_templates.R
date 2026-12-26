@@ -52,7 +52,7 @@ test_that("weekly totals use selected days and ignore stored totals", {
   draft$modules$decision[1] <- "Use"
   preview <- preview_study_rules(draft, tables, dates = start + c(1, 1))
   expect_equal(preview$total, 1L)
-  expect_equal(preview$outputs$neonatal_enrolment_weekly$enrolled_n, 1L)
+  expect_equal(preview$outputs$enrolment_weekly$enrolled_n, 1L)
   expect_equal(preview_study_rules(draft, tables)$total, 3L)
   tables$neonatal_enrolment_by_site_day <- daily
   expect_error(suggest_study_rules(source_catalogue = tables), "explicitly")
@@ -453,8 +453,8 @@ test_that("enabling screening module leaves prior four modules unchanged", {
     prev_four$outputs$lab_sample_completeness_card
   )
   expect_true(all(c(
-    "neonatal_screening_flow_card",
-    "neonatal_screening_reasons_card",
+    "screening_flow_card",
+    "screening_reasons_card",
     "screening_weekly_card",
     "clinical_screening_cases",
     "screening_linkage_worklist_card"
@@ -567,8 +567,8 @@ test_that("enabling followup module leaves prior five modules unchanged", {
   expect_identical(prev_six$total, prev_five$total)
   expect_identical(prev_six$curve, prev_five$curve)
   expect_identical(
-    prev_six$outputs$neonatal_screening_flow_card,
-    prev_five$outputs$neonatal_screening_flow_card
+    prev_six$outputs$screening_flow_card,
+    prev_five$outputs$screening_flow_card
   )
   expect_true(all(c(
     "followup_summary_card",
@@ -683,3 +683,160 @@ test_that("enabling clinical_explore module leaves all six prior modules unchang
     "clinical_measurement_summary_card"
   ) %in% names(prev_seven$outputs)))
 })
+
+testthat::test_that(
+  "RS05 preview_template_pack previews compatible packs and flags missing inputs",
+  {
+    daily <- data.frame(
+      site_code = c("Kilifi", "Kilifi", "Mbagathi"),
+      date_enrol = as.Date(c("2026-01-05", "2026-01-06", "2026-01-05")),
+      enrolled_n = c(3L, 2L, 4L),
+      stringsAsFactors = FALSE
+    )
+    weekly <- data.frame(
+      site_code = c("Kilifi", "Mbagathi"),
+      study_week = c(1L, 1L),
+      week_start = as.Date(c("2026-01-05", "2026-01-05")),
+      week_end = as.Date(c("2026-01-11", "2026-01-11")),
+      enrolled_n = c(5L, 4L),
+      stringsAsFactors = FALSE
+    )
+    undated <- data.frame(
+      site_code = "Kilifi", undated_n = 1L, stringsAsFactors = FALSE
+    )
+    tables <- list(
+      enrolment_by_site_day = daily,
+      enrolment_by_site_week = weekly,
+      undated_admissions = undated
+    )
+
+    # Compatible pack with site and date filters.
+    res <- preview_template_pack(
+      packs = "home_enrolment",
+      tables = tables,
+      sites = "Kilifi",
+      dates = as.Date(c("2026-01-05", "2026-01-05"))
+    )
+    testthat::expect_true(res$summary$is_compatible)
+    testthat::expect_identical(res$summary$compatible_n, 5L)
+    testthat::expect_identical(res$summary$incompatible_n, 0L)
+    testthat::expect_identical(res$previews$admissions_total$total, 3)
+    testthat::expect_identical(
+      unique(res$previews$enrolment_daily$data$site_code), "Kilifi"
+    )
+    # Input tables remain untouched.
+    testthat::expect_identical(nrow(tables$enrolment_by_site_day), 3L)
+
+    # Incompatible pack identifies exact missing datasets.
+    bad <- preview_template_pack(
+      packs = "kidms_lab_reports",
+      tables = tables
+    )
+    testthat::expect_false(bad$summary$is_compatible)
+    testthat::expect_identical(bad$summary$compatible_n, 0L)
+    testthat::expect_true(bad$summary$incompatible_n > 0L)
+    testthat::expect_true(all(grepl("Missing dataset", bad$incompatible$reason)))
+
+    # Unsupported handler is flagged cleanly.
+    no_curve <- preview_template_pack(
+      packs = "home_enrolment",
+      tables = tables,
+      handlers = c("total", "table")
+    )
+    testthat::expect_true("enrolment_curve" %in% no_curve$incompatible$card_id)
+    testthat::expect_true(any(grepl(
+      "Unsupported study handler", no_curve$incompatible$reason
+    )))
+  }
+)
+
+testthat::test_that(
+  "RG01 all eight rule packs are valid, unique, and fit MySQL column limits",
+  {
+    all_tpl <- study_rule_templates()
+    expected_packs <- c(
+      "home_enrolment", "screening", "clinical_reports", "clinical_queries",
+      "followup", "kidms_lab_reports", "kidms_lab_queries", "codebook_explorer"
+    )
+    testthat::expect_setequal(unique(all_tpl$pack), expected_packs)
+    testthat::expect_identical(anyDuplicated(tolower(all_tpl$card_id)), 0L)
+
+    base_cols <- c(
+      "section", "view_id", "view_title", "card_id", "card_title",
+      "type", "dataset", "date_field", "where", "fields", "note"
+    )
+    cards_df <- as.data.frame(all_tpl[, base_cols, with = FALSE],
+                              stringsAsFactors = FALSE)
+    validated <- validate_study_cards(cards_df)
+    testthat::expect_identical(nrow(validated), nrow(all_tpl))
+
+    # Verify every single template card fits fixed MySQL column limits.
+    ds <- unique(validated$dataset)
+    reg <- data.frame(id = seq_along(ds), project_id = 22L, data_url = ds,
+                      stringsAsFactors = FALSE)
+    enc <- legacy_card_rows(validated, 22L, reg, off_key = 2L)
+    testthat::expect_identical(nrow(enc$process_rules), nrow(validated))
+
+    testthat::expect_error(
+      study_rule_templates(packs = "nonexistent_pack"),
+      "Unknown rule pack"
+    )
+  }
+)
+
+testthat::test_that(
+  "RG02 chain_build_study_rules builds packs from prepared_dir, table_map, and codebook",
+  {
+    tmp <- tempfile("rg02-test-")
+    dir.create(tmp, recursive = TRUE)
+    on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+
+    # Synthetic NeoKPN-style cohort-prefixed table + KIDMS lab + codebook.
+    neonatal_enrolment_by_site_day <- data.frame(
+      site_code = "KL", date_enrol = as.Date("2026-10-01"),
+      enrolled_n = 4L, cumulative_n = 4L
+    )
+    registered_cultures <- data.frame(
+      site_code = "KL", admission_n = 4L, blood_culture_linked_n = 3L,
+      single_culture_n = 2L, two_cultures_n = 1L, three_plus_cultures_n = 0L,
+      repeat_culture_n = 1L
+    )
+    field_evaluations <- data.frame(
+      site_code = "KL", variable_field_name = "weight", raw_value = "3000"
+    )
+    codebook <- list(
+      field_dictionary = data.frame(
+        variable_field_name = c("weight", "sex"),
+        field_type = c("text", "radio"),
+        text_validation_type = c("number", ""),
+        stringsAsFactors = FALSE
+      )
+    )
+    save(neonatal_enrolment_by_site_day, file = file.path(tmp, "enrolment.rda"))
+    save(registered_cultures, file = file.path(tmp, "lab.rda"))
+    save(field_evaluations, file = file.path(tmp, "fields.rda"))
+    save(codebook, file = file.path(tmp, "codebook.rda"))
+
+    draft <- chain_build_study_rules(
+      prepared_dir = tmp,
+      packs = c("home_enrolment", "kidms_lab_reports", "codebook_explorer"),
+      table_map = c(enrolment_by_site_day = "neonatal_enrolment_by_site_day")
+    )
+
+    testthat::expect_true("admissions_total" %in% draft$rules$card_id)
+    testthat::expect_true("registered_cultures_card" %in% draft$rules$card_id)
+    testthat::expect_true("codebook_num_overall_card" %in% draft$rules$card_id)
+    testthat::expect_true("codebook_cat_overall_card" %in% draft$rules$card_id)
+    # Checkbox cards skipped cleanly because codebook has no checkbox fields.
+    testthat::expect_false("codebook_cb_overall_card" %in% draft$rules$card_id)
+    testthat::expect_true("codebook_cb_overall_card" %in% draft$skipped$card_id)
+    # Alias rewritten in output dataset column.
+    adm_row <- draft$rules[draft$rules$card_id == "admissions_total", ]
+    testthat::expect_identical(adm_row$dataset, "neonatal_enrolment_by_site_day")
+
+    testthat::expect_error(
+      chain_build_study_rules(file.path(tmp, "missing")),
+      "does not exist"
+    )
+  }
+)

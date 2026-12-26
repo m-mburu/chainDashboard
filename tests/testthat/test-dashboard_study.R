@@ -353,3 +353,106 @@ testthat::test_that("DF08: codebook choices scope by source_id and prepared tabl
   testthat::expect_identical(e_prep$value, e_leg$value)
   testthat::expect_equal(nrow(e_prep$value), 0L)
 })
+
+testthat::test_that(
+  "RG03 add_headline_rule, add_table_rule, and add_worklist_rule validate inputs",
+  {
+    tmp <- tempfile("rg03-test-")
+    dir.create(tmp, recursive = TRUE)
+    on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+
+    enrolment_by_site_day <- data.frame(
+      site_code = "KL", date_enrol = as.Date("2026-10-01"),
+      enrolled_n = 4L, cumulative_n = 4L
+    )
+    admission_drug_summary <- data.frame(
+      site_code = "KL", drug = "Ampicillin", n = 3L
+    )
+    treatment_form_worklist <- data.frame(
+      site_code = "KL", admission_id = "A1",
+      issue = "Missing day", next_action = "Check form"
+    )
+    save(enrolment_by_site_day, file = file.path(tmp, "enrolment.rda"))
+    save(admission_drug_summary, file = file.path(tmp, "treatment.rda"))
+    save(treatment_form_worklist, file = file.path(tmp, "worklists.rda"))
+
+    draft <- chain_build_study_rules(tmp, packs = "home_enrolment")
+    draft <- draft |>
+      add_headline_rule(
+        card_id = "custom_enrolled_kpi",
+        card_title = "Custom enrolled KPI",
+        dataset = "enrolment_by_site_day",
+        field = "enrolled_n",
+        date_field = "date_enrol",
+        note = "Study-specific enrolled headline."
+      ) |>
+      add_table_rule(
+        section = "Clinical Reports|Treatment",
+        view_id = "admission_treatment",
+        card_id = "antibiotic_usage_card",
+        card_title = "Admission antibiotics",
+        dataset = "admission_drug_summary",
+        fields = "site_code=Site|drug=Drug|n=Count",
+        note = "Antibiotics recorded at admission."
+      ) |>
+      add_worklist_rule(
+        section = "Clinical Queries|Treatment",
+        view_id = "treatment_queries",
+        card_id = "treatment_form_worklist_card",
+        card_title = "Selected drug without treatment day",
+        dataset = "treatment_form_worklist",
+        note = "Open cases with selected antibiotic and blank day."
+      )
+
+    testthat::expect_true(all(c(
+      "custom_enrolled_kpi",
+      "antibiotic_usage_card",
+      "treatment_form_worklist_card"
+    ) %in% draft$rules$card_id))
+
+    # Write and read back cleanly via write_study_rules_csv().
+    out_csv <- file.path(tmp, "rules.csv")
+    write_study_rules_csv(draft, out_csv)
+    reloaded <- read_study_rules_csv(out_csv)
+    testthat::expect_identical(reloaded, draft$rules)
+
+    # Reject missing dataset, missing column, duplicate card_id, blank note,
+    # and >1000-character fields overflow.
+    testthat::expect_error(
+      add_table_rule(
+        draft, "Home", "v1", "bad_ds", "Bad", "missing_tbl",
+        "site_code=Site", "Note."
+      ),
+      "not found in prepared_dir"
+    )
+    testthat::expect_error(
+      add_table_rule(
+        draft, "Home", "v1", "bad_col", "Bad", "admission_drug_summary",
+        "nonexistent_col=Bad", "Note."
+      ),
+      "absent from dataset"
+    )
+    testthat::expect_error(
+      add_table_rule(
+        draft, "Home", "v1", "ANTIBIOTIC_USAGE_CARD", "Dup",
+        "admission_drug_summary", "site_code=Site", "Note."
+      ),
+      "Duplicate card_id"
+    )
+    testthat::expect_error(
+      add_table_rule(
+        draft, "Home", "v1", "no_note", "No note",
+        "admission_drug_summary", "site_code=Site", ""
+      ),
+      "plain-language note"
+    )
+    long_fields <- paste(rep("site_code=SiteLabelLongEnough", 40L), collapse = "|")
+    testthat::expect_error(
+      add_table_rule(
+        draft, "Home", "v1", "wide_card", "Wide",
+        "admission_drug_summary", long_fields, "Note."
+      ),
+      "return_fields.*limit=1000"
+    )
+  }
+)

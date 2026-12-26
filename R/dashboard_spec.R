@@ -444,11 +444,13 @@ compile_legacy_dashboard <- function(prepared_rules, title,
     stop_metadata_error("No active presentations are available.")
   }
 
-  # Map the legacy renderer labels to one component type each. A label
-  # outside this list has no reviewed renderer and fails below.
+  # Map the legacy renderer labels to one component type each. Keep legacy
+  # flowchart and calendar placements compatible (new CHAIN flowcharts will
+  # use Mermaid). Labels outside this list still fail at compilation.
   renderer_types <- c(
     DataTable = "table", Query = "queries", Plot = "plot",
-    Table1 = "table", value_box = "stat"
+    Table1 = "table", value_box = "stat",
+    flowchart = "plot", calendar = "table"
   )
   ui_types <- unique(as.character(presentations[["ui_type"]]))
   unsupported <- setdiff(ui_types, names(renderer_types))
@@ -522,6 +524,12 @@ compile_legacy_dashboard <- function(prepared_rules, title,
       dataset = as.character(process_row[["dataset"]]),
       use_custom_code = custom_code
     )
+    if ("review_reason" %in% names(process_row)) {
+      rr <- trimws(as.character(process_row[["review_reason"]][[1L]]))
+      if (!is.na(rr) && nzchar(rr)) {
+        rule$review_reason <- rr
+      }
+    }
     filter_details <- input_fields(rule_id)
     if (!is.null(filter_details)) {
       rule$input_details <- filter_details
@@ -594,10 +602,21 @@ compile_legacy_dashboard <- function(prepared_rules, title,
     )
     components <- lapply(seq_len(nrow(rows)), function(component_position) {
       row <- rows[component_position]
+      ui_label <- as.character(row[["ui_type"]])
+      # Legacy dash_present_rules rows occasionally leave title blank
+      # (for example ibami2 placement 31); fall back to rule_name so the
+      # unchanged MySQL record still compiles cleanly under DB-13.
+      raw_title <- trimws(as.character(row[["title"]]))
+      comp_title <- if (!is.na(raw_title) && nzchar(raw_title)) {
+        raw_title
+      } else {
+        as.character(row[["rule_name"]])
+      }
       list(
         id = component_ids[[component_position]],
-        type = unname(renderer_types[[as.character(row[["ui_type"]])]]),
-        title = as.character(row[["title"]]),
+        type = unname(renderer_types[[ui_label]]),
+        legacy_ui_type = ui_label,
+        title = comp_title,
         rule_id = as.character(row[["process_rule_id"]]),
         form_code = as.character(row[["rule_name"]])
       )

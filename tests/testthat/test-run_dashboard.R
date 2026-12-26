@@ -41,3 +41,157 @@ testthat::test_that("run_chain_dashboard validates study_name, app_dir, host and
   )
   testthat::expect_identical(resolve_launch_browser(FALSE), FALSE)
 })
+
+testthat::test_that(
+  "resolve_rule_source enforces RS01 precedence and guards",
+  {
+    # Level 1 (launch_arg) overrides study_setting and env_var.
+    r1 <- resolve_rule_source(
+      launch_arg = "csv",
+      study_setting = "legacy_cards",
+      env_var = "mysql",
+      study_label = "neokpnv2"
+    )
+    testthat::expect_identical(r1$source, "csv")
+    testthat::expect_identical(r1$selected_by, "launch_arg")
+
+    # Level 2 (study_setting) overrides env_var when launch_arg is NULL.
+    r2 <- resolve_rule_source(
+      launch_arg = NULL,
+      study_setting = "csv",
+      env_var = "legacy_mysql",
+      study_label = "neokpnv2"
+    )
+    testthat::expect_identical(r2$source, "csv")
+    testthat::expect_identical(r2$selected_by, "study_setting")
+
+    # Level 3 (env_var) applies when launch_arg and study_setting are absent.
+    r3 <- resolve_rule_source(
+      launch_arg = NULL,
+      study_setting = NULL,
+      env_var = "legacy_mysql",
+      study_label = "neobac2"
+    )
+    testthat::expect_identical(r3$source, "legacy_mysql")
+    testthat::expect_identical(r3$selected_by, "env_var")
+
+    # Fallback default is "auto" when all three are absent or empty env_var.
+    r4 <- resolve_rule_source(
+      launch_arg = NULL,
+      study_setting = NULL,
+      env_var = ""
+    )
+    testthat::expect_identical(r4$source, "auto")
+    testthat::expect_identical(r4$selected_by, "default")
+
+    # Reject unknown, empty, and disallowed values with actionable messages.
+    testthat::expect_error(
+      resolve_rule_source(launch_arg = "", study_label = "neokpnv2"),
+      "neokpnv2"
+    )
+    testthat::expect_error(
+      resolve_rule_source(study_setting = "bogus", study_label = "neokpnv2"),
+      "Unknown rule source"
+    )
+    testthat::expect_error(
+      resolve_rule_source(
+        launch_arg = "legacy_mysql",
+        allowed = c("csv", "legacy_cards"),
+        study_label = "neokpnv2"
+      ),
+      "not permitted"
+    )
+  }
+)
+
+testthat::test_that(
+  "run_chain_dashboard restores CHAIN_STUDY and CHAIN_LAUNCH_RULE_SOURCE",
+  {
+    root <- tempfile("chain-shiny-rs02-")
+    dir.create(file.path(root, "studies", "neokpnv2"), recursive = TRUE)
+    dir.create(file.path(root, "studies", "legacy_r", "R"), recursive = TRUE)
+    on.exit(unlink(root, recursive = TRUE), add = TRUE)
+
+    writeLines(
+      "shiny::shinyApp(ui = shiny::fluidPage(), server = function(...) NULL)",
+      file.path(root, "app.R")
+    )
+    writeLines(
+      c("title: NeoKPN", "rules_from: csv"),
+      file.path(root, "studies", "neokpnv2", "settings.yml")
+    )
+    writeLines(
+      "build_study_dashboard <- function(...) list()",
+      file.path(root, "studies", "legacy_r", "R", "study.R")
+    )
+
+    testthat::expect_error(
+      run_chain_dashboard("neokpnv2", app_dir = root, rules_from = "invalid"),
+      "Unknown rule source"
+    )
+
+    # Mock shiny::runApp to observe environment variables and test restoration
+    # after both normal exit and a failed launch.
+    seen <- new.env(parent = emptyenv())
+    testthat::local_mocked_bindings(
+      runApp = function(appDir, host, port, launch.browser, ...) {
+        seen$study <- Sys.getenv("CHAIN_STUDY", unset = NA_character_)
+        seen$source <- Sys.getenv(
+          "CHAIN_LAUNCH_RULE_SOURCE",
+          unset = NA_character_
+        )
+        seen$port <- port
+        if (identical(seen$study, "legacy_r")) {
+          stop("Simulated launch failure", call. = FALSE)
+        }
+        invisible(TRUE)
+      },
+      .package = "shiny"
+    )
+
+    old_study <- Sys.getenv("CHAIN_STUDY", unset = NA_character_)
+    old_src <- Sys.getenv("CHAIN_LAUNCH_RULE_SOURCE", unset = NA_character_)
+    on.exit({
+      if (is.na(old_study)) Sys.unsetenv("CHAIN_STUDY")
+      else Sys.setenv(CHAIN_STUDY = old_study)
+      if (is.na(old_src)) Sys.unsetenv("CHAIN_LAUNCH_RULE_SOURCE")
+      else Sys.setenv(CHAIN_LAUNCH_RULE_SOURCE = old_src)
+    }, add = TRUE)
+
+    Sys.setenv(CHAIN_STUDY = "prior_study", CHAIN_LAUNCH_RULE_SOURCE = "mysql")
+    run_chain_dashboard(
+      study_name = "neokpnv2",
+      app_dir = root,
+      host = "127.0.0.1",
+      port = 3848L,
+      launch_browser = FALSE,
+      rules_from = "csv"
+    )
+    testthat::expect_identical(seen$study, "neokpnv2")
+    testthat::expect_identical(seen$source, "csv")
+    testthat::expect_identical(seen$port, 3848L)
+    testthat::expect_identical(Sys.getenv("CHAIN_STUDY"), "prior_study")
+    testthat::expect_identical(
+      Sys.getenv("CHAIN_LAUNCH_RULE_SOURCE"),
+      "mysql"
+    )
+
+    # Omitting rules_from unsets CHAIN_LAUNCH_RULE_SOURCE during launch and
+    # restores prior values even when shiny::runApp() errors on R/study.R.
+    testthat::expect_error(
+      run_chain_dashboard(
+        study_name = "legacy_r",
+        app_dir = root,
+        launch_browser = FALSE
+      ),
+      "Simulated launch failure"
+    )
+    testthat::expect_identical(seen$study, "legacy_r")
+    testthat::expect_true(is.na(seen$source))
+    testthat::expect_identical(Sys.getenv("CHAIN_STUDY"), "prior_study")
+    testthat::expect_identical(
+      Sys.getenv("CHAIN_LAUNCH_RULE_SOURCE"),
+      "mysql"
+    )
+  }
+)

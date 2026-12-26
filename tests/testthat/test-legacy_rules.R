@@ -108,3 +108,61 @@ testthat::test_that("no active rules retains only global input details", {
   )
   testthat::expect_identical(prepared$process_details$id, 23L)
 })
+
+testthat::test_that(
+  "LC04 prepare_legacy_rules(on_conflict = 'review') marks ambiguous rules In process",
+  {
+    rules_data <- list(
+      process_rules = data.frame(
+        id = c(10L, 20L, 21L),
+        rule_name = c("weekly_summary", "blood_culture_summary", "blood_culture_summary"),
+        status = c("On", "On", "On"),
+        dataset = c("weekly_summary", "missing_site_query", "short_scr_no"),
+        rule_type = c("summary", "summary", "summary"),
+        target_variable = c("", "blood_culture", "blood_culture"),
+        return_fields = c("site,week", "a,b", "c,d"),
+        meta_data = c("", "", ""),
+        use_custom_code = c(0L, 0L, 0L),
+        stringsAsFactors = FALSE
+      ),
+      present_rules = data.frame(
+        id = c(866L, 2764L, 2769L),
+        page = c("Screening", "Lab", "Lab"),
+        subpage = c("SCR", "LAB", "LAB"),
+        tab = c("Reports", "Queries", "Queries"),
+        rule_name = c("weekly_summary", "blood_culture_summary", "blood_culture_summary"),
+        title = c("Weekly", "Missing Site", "Short screening number"),
+        ui_type = c("DataTable", "DataTable", "DataTable"),
+        order_id = c(1L, 2L, 3L),
+        stringsAsFactors = FALSE
+      ),
+      process_details = data.frame(
+        rule_id = integer(),
+        rule_type = character(),
+        stringsAsFactors = FALSE
+      )
+    )
+
+    # Default on_conflict = "error" still rejects conflicting active IDs.
+    testthat::expect_error(
+      prepare_legacy_rules(rules_data),
+      "conflicting active process IDs"
+    )
+
+    # on_conflict = "review" isolates conflicts, preserves all placements,
+    # and attaches review_reason so LC07 displays In process.
+    prep <- prepare_legacy_rules(rules_data, on_conflict = "review")
+    testthat::expect_identical(nrow(prep$conflicts), 1L)
+    testthat::expect_identical(prep$conflicts$rule_name, "blood_culture_summary")
+    testthat::expect_identical(nrow(prep$present_rules), 3L)
+    testthat::expect_identical(
+      prep$present_rules$process_rule_id,
+      c("10", "review_placement_2764", "review_placement_2769")
+    )
+
+    compiled <- compile_legacy_dashboard(prep, title = "NeoBAC 2")
+    testthat::expect_true(is.null(compiled$rules[["10"]]$review_reason))
+    testthat::expect_true(nzchar(compiled$rules[["review_placement_2764"]]$review_reason))
+    testthat::expect_true(nzchar(compiled$rules[["review_placement_2769"]]$review_reason))
+  }
+)

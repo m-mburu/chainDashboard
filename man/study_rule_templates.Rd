@@ -4,18 +4,26 @@
 \alias{study_rule_templates}
 \title{List standard reports for a study review}
 \usage{
-study_rule_templates(weekly = c("prepared", "selected_days"))
+study_rule_templates(weekly = c("prepared", "selected_days"), packs = NULL)
 }
 \arguments{
 \item{weekly}{Use a prepared week table or sum selected days in a study
 with a weekly_table handler such as NeoKPN.}
+
+\item{packs}{Optional character vector of RG01 pack names to retain.
+When \code{NULL}, all eight packs are returned.}
 }
 \value{
-A catalogue with the module and the required input columns.
+A \code{data.table} catalogue with \code{pack}, \code{module}, and the 11 standard
+CSV columns.
 }
 \description{
-List standard reports for a study review
+Returns the reusable CHAIN rule templates grouped by both legacy \code{module}
+and the eight RG01 named packs (\code{home_enrolment}, \code{screening},
+\code{clinical_reports}, \code{clinical_queries}, \code{followup}, \code{kidms_lab_reports},
+\code{kidms_lab_queries}, and \code{codebook_explorer}).
 }
 \examples{
 study_rule_templates()$card_title
+study_rule_templates(packs = c("home_enrolment", "kidms_lab_reports"))$card_id
 }

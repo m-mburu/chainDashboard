@@ -22,7 +22,7 @@ flat_dashboard_spec.Rmd:
   inflate:
     flat_file: dev/metadata/flat_dashboard_spec.Rmd
     vignette_name: .na
-    open_vignette: true
+    open_vignette: false
     check: false
     document: true
     overwrite: 'yes'
@@ -86,7 +86,7 @@ flat_legacy_rules.Rmd:
     check: false
     document: true
     overwrite: 'yes'
-    clean: 'no'
+    clean: ask
     codecov: false
 flat_query_repository.Rmd:
   path: dev/repositories/flat_query_repository.Rmd
@@ -255,7 +255,7 @@ flat_study_rule_repository.Rmd:
     check: false
     document: true
     overwrite: 'yes'
-    clean: 'no'
+    clean: ask
     codecov: false
 flat_usage.Rmd:
   path: dev/usage/flat_usage.Rmd

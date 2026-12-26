@@ -46,22 +46,86 @@ tables before showing a preview.
 ```{r function-study_rule_templates}
 #' List standard reports for a study review
 #'
+#' Returns the reusable CHAIN rule templates grouped by both legacy `module`
+#' and the eight RG01 named packs (`home_enrolment`, `screening`,
+#' `clinical_reports`, `clinical_queries`, `followup`, `kidms_lab_reports`,
+#' `kidms_lab_queries`, and `codebook_explorer`).
+#'
 #' @param weekly Use a prepared week table or sum selected days in a study
 #'   with a weekly_table handler such as NeoKPN.
-#' @return A catalogue with the module and the required input columns.
+#' @param packs Optional character vector of RG01 pack names to retain.
+#'   When `NULL`, all eight packs are returned.
+#' @return A `data.table` catalogue with `pack`, `module`, and the 11 standard
+#'   CSV columns.
 #' @examples
 #' study_rule_templates()$card_title
+#' study_rule_templates(packs = c("home_enrolment", "kidms_lab_reports"))$card_id
 #' @export
 #' @filename rule_templates
-study_rule_templates <- function(weekly = c("prepared", "selected_days")) {
+study_rule_templates <- function(weekly = c("prepared", "selected_days"),
+                                 packs = NULL) {
   weekly <- match.arg(weekly)
+  valid_packs <- c(
+    "home_enrolment", "screening", "clinical_reports", "clinical_queries",
+    "followup", "kidms_lab_reports", "kidms_lab_queries", "codebook_explorer"
+  )
+  if (!is.null(packs)) {
+    if (!is.character(packs) || length(packs) == 0L || anyNA(packs)) {
+      stop(
+        "Supply packs as a non-empty character vector from: ",
+        paste(valid_packs, collapse = ", "), ".",
+        call. = FALSE
+      )
+    }
+    bad_packs <- setdiff(unique(packs), valid_packs)
+    if (length(bad_packs) > 0L) {
+      stop(
+        "Unknown rule pack(s): ", paste(bad_packs, collapse = ", "),
+        ". Valid packs: ", paste(valid_packs, collapse = ", "), ".",
+        call. = FALSE
+      )
+    }
+  }
   selected_days <- weekly == "selected_days"
   card <- function(module, section, view, title, id, label, dataset, fields,
-                   type = "table", date = "", where = "") {
+                   type = "table", date = "", where = "", note = "",
+                   pack = NULL) {
+    # Map legacy module names cleanly onto the eight RG01 named packs.
+    inferred_pack <- if (!is.null(pack)) {
+      pack
+    } else if (identical(module, "enrolment")) {
+      "home_enrolment"
+    } else if (identical(module, "screening")) {
+      "screening"
+    } else if (identical(module, "followup")) {
+      "followup"
+    } else if (identical(module, "clinical_explore")) {
+      "clinical_reports"
+    } else if (identical(module, "clinical")) {
+      if (startsWith(section, "Clinical Queries")) {
+        "clinical_queries"
+      } else {
+        "clinical_reports"
+      }
+    } else if (module %in% c("laboratory", "reconciliation")) {
+      if (startsWith(section, "Lab Queries")) {
+        "kidms_lab_queries"
+      } else {
+        "kidms_lab_reports"
+      }
+    } else {
+      "clinical_reports"
+    }
+    plain_note <- if (nzchar(trimws(note))) {
+      trimws(note)
+    } else {
+      paste0("Standard ", inferred_pack, " card: ", label, ".")
+    }
     data.table::data.table(
-      module = module, section = section, view_id = view, view_title = title,
-      card_id = id, card_title = label, type = type, dataset = dataset,
-      date_field = date, where = where, fields = fields, note = ""
+      pack = inferred_pack, module = module, section = section,
+      view_id = view, view_title = title, card_id = id, card_title = label,
+      type = type, dataset = dataset, date_field = date, where = where,
+      fields = fields, note = plain_note
     )
   }
   daily <- function(id, label, type, fields, where = "") {
@@ -77,7 +141,7 @@ study_rule_templates <- function(weekly = c("prepared", "selected_days")) {
   week_table <- if (selected_days) {
     "enrolment_by_site_day"
   } else {
-    "neonatal_enrolment_by_site_week"
+    "enrolment_by_site_week"
   }
   week_fields <- paste0("site_code=Site|study_week=Week|week_start=Week start|",
                    "week_end=Week end|enrolled_n=Enrolled")
@@ -93,19 +157,19 @@ study_rule_templates <- function(weekly = c("prepared", "selected_days")) {
          "site_code=Site|admission_id=Admission ID|form=Form|issue=Issue")
   }
   cards <- list(
-    daily("neonatal_admissions_total", "Dated admissions", "total",
+    daily("admissions_total", "Admissions", "total",
           "enrolled_n", "box_color=green"),
-    daily("neonatal_enrolment_curve", "Cumulative enrolment", "enrolment_curve",
+    daily("enrolment_curve", "Cumulative enrolment", "enrolment_curve",
           paste0(counts, "|cumulative_n=Cumulative")),
-    daily("neonatal_enrolment_daily", "Daily enrolment", "table", counts),
+    daily("enrolment_daily", "Daily enrolment", "table", counts),
     card("enrolment", "Home", "enrolment", "Enrolment",
-         "neonatal_enrolment_weekly", "Weekly enrolment",
+         "enrolment_weekly", "Weekly enrolment",
          week_table,
          week_fields, type = if (selected_days) "weekly_table" else "table",
          date = if (selected_days) "date_enrol" else "week_start"),
     card("enrolment", "Home", "enrolment", "Enrolment",
-         "neonatal_undated", "Admissions without dates",
-         "neonatal_undated_admissions", "site_code=Site|undated_n=Undated"),
+         "undated_admissions", "Admissions without dates",
+         "undated_admissions", "site_code=Site|undated_n=Undated"),
     card("clinical", "Clinical Reports|Form completeness",
          "clinical_completeness", "Form and field completeness",
          "clinical_form_completeness_card",
@@ -220,8 +284,8 @@ study_rule_templates <- function(weekly = c("prepared", "selected_days")) {
            "next_action=Action"
          )),
     card("screening", "Clinical Reports|Screening and enrolment",
-         "neonatal_screening", "Screening and enrolment",
-         "neonatal_screening_flow_card",
+         "screening", "Screening and enrolment",
+         "screening_flow_card",
          "Screening, eligibility and enrolment by site",
          "screening_flow",
          paste0(
@@ -232,8 +296,8 @@ study_rule_templates <- function(weekly = c("prepared", "selected_days")) {
            "eligible_percent=Eligible (%)|enrolled_percent=Enrolled (%)"
          )),
     card("screening", "Clinical Reports|Screening and enrolment",
-         "neonatal_screening", "Screening and enrolment",
-         "neonatal_screening_reasons_card",
+         "screening", "Screening and enrolment",
+         "screening_reasons_card",
          "Screening ineligibility and refusal reasons",
          "screening_reasons",
          paste0(
@@ -241,7 +305,7 @@ study_rule_templates <- function(weekly = c("prepared", "selected_days")) {
            "reason_n=Count|reason_pct=Percent (%)"
          )),
     card("screening", "Clinical Reports|Screening and enrolment",
-         "neonatal_screening", "Screening and enrolment",
+         "screening", "Screening and enrolment",
          "screening_weekly_card",
          "Weekly screening and enrolment by site",
          "screening_by_week",
@@ -252,13 +316,13 @@ study_rule_templates <- function(weekly = c("prepared", "selected_days")) {
          ),
          date = "week_start"),
     card("screening", "Clinical Queries|Screening and clinical linkage",
-         "neonatal_linkage", "Screening and admission linkage",
+         "screening_linkage", "Screening and admission linkage",
          "clinical_screening_cases",
          "Screening records without an eligibility decision",
          "clinical_screening_missing_decision",
          "site_code=Site|screening_id=Screening ID|issue=Issue|next_action=Action"),
     card("screening", "Clinical Queries|Screening and clinical linkage",
-         "neonatal_linkage", "Screening and admission linkage",
+         "screening_linkage", "Screening and admission linkage",
          "screening_linkage_worklist_card",
          "Admissions with a screening-link issue",
          "screening_linkage_worklist",
@@ -329,9 +393,137 @@ study_rule_templates <- function(weekly = c("prepared", "selected_days")) {
            "site_code=Site|characteristic=Measurement|unit=Unit|",
            "plausible_n=Plausible|out_of_range_n=Out of range|",
            "missing_n=Missing|median_value=Median|iqr_value=IQR"
-         ))
+         )),
+    # Additional RG01 standard KIDMS lab report cards shared across studies.
+    card("laboratory", "Lab Reports|Blood cultures",
+         "lab_registered_cultures", "Registered blood cultures",
+         "registered_cultures_card", "Registered blood cultures by site",
+         "registered_cultures",
+         paste0(
+           "site_code=Site|admission_n=Enrolled|",
+           "blood_culture_linked_n=With culture|single_culture_n=1 culture|",
+           "two_cultures_n=2 cultures|three_plus_cultures_n=3+ cultures|",
+           "repeat_culture_n=Repeat (2+)"
+         ),
+         pack = "kidms_lab_reports"),
+    card("laboratory", "Lab Reports|Isolates",
+         "lab_isolates", "Isolate register",
+         "isolate_register_card", "Blood culture isolates by site",
+         "isolates",
+         paste0(
+           "site_code=Site|specimen_id=Specimen ID|isolate_id=Isolate ID|",
+           "organism=Organism|organism_class=Class|date_collect=Collected"
+         ),
+         type = "isolate_register", date = "date_collect",
+         pack = "kidms_lab_reports"),
+    card("laboratory", "Lab Reports|Isolates",
+         "lab_organisms", "Organisms by site",
+         "organisms_by_site_card", "Pathogens and contaminants by site",
+         "isolates",
+         "site_code=Site|organism=Organism|organism_class=Class",
+         type = "organisms_by_site", date = "date_collect",
+         pack = "kidms_lab_reports"),
+    card("laboratory", "Lab Reports|Blood cultures",
+         "lab_positivity", "Weekly positivity",
+         "weekly_positivity_card", "Weekly blood culture positivity",
+         "culture_by_site_week",
+         "site_code=Site|study_week=Week|week_start=Week start|positive_n=Positive",
+         type = "weekly_positivity", date = "week_start",
+         pack = "kidms_lab_reports"),
+    card("laboratory", "Lab Reports|Blood cultures",
+         "lab_contamination", "Contamination trend",
+         "contamination_trend_card", "Blood culture contamination trend",
+         "contamination_by_site_day",
+         "site_code=Site|date_collect=Collection date|contaminated_n=Contaminated",
+         type = "contamination_trend", date = "date_collect",
+         pack = "kidms_lab_reports"),
+    # Additional RG01 standard KIDMS lab query worklists.
+    card("laboratory", "Lab Queries|Laboratory queries",
+         "lab_kidms_turnaround", "Collection to receipt turnaround",
+         "lab_turnaround_worklist_card", "Specimen turnaround breaches",
+         "lab_turnaround_worklist",
+         paste0(
+           "site_code=Site|specimen_id=Specimen ID|source_status=Delay|",
+           "issue=Issue|next_action=Action"
+         ),
+         pack = "kidms_lab_queries"),
+    card("laboratory", "Lab Queries|Laboratory queries",
+         "lab_ast_queries", "Susceptibility queries",
+         "missing_esbl_worklist_card", "Missing ESBL screening results",
+         "missing_esbl_worklist",
+         paste0(
+           "site_code=Site|isolate_id=Isolate ID|specimen_id=Specimen ID|",
+           "issue=Issue|next_action=Action"
+         ),
+         pack = "kidms_lab_queries"),
+    card("laboratory", "Lab Queries|Laboratory queries",
+         "lab_storage_queries", "Isolate storage queries",
+         "missing_storage_worklist_card", "Isolates missing freezer storage",
+         "missing_storage_worklist",
+         paste0(
+           "site_code=Site|isolate_id=Isolate ID|specimen_id=Specimen ID|",
+           "issue=Issue|next_action=Action"
+         ),
+         pack = "kidms_lab_queries"),
+    card("laboratory", "Lab Queries|Laboratory queries",
+         "lab_culture_queries", "Positive cultures without isolate",
+         "positive_no_isolate_worklist_card",
+         "Positive cultures without an isolate record",
+         "positive_no_isolate_worklist",
+         paste0(
+           "site_code=Site|specimen_id=Specimen ID|issue=Issue|",
+           "next_action=Action"
+         ),
+         pack = "kidms_lab_queries"),
+    # RG01 codebook_explorer pack (dictionary-driven from codebook.rda).
+    card("codebook", "Visualisations|Numeric Variables",
+         "codebook_numeric", "Numeric Variables",
+         "codebook_num_overall_card", "Numeric Variable Distribution",
+         "field_evaluations", "",
+         type = "codebook_num_overall",
+         note = "Dictionary-driven numeric distribution explorer.",
+         pack = "codebook_explorer"),
+    card("codebook", "Visualisations|Numeric Variables",
+         "codebook_numeric", "Numeric Variables",
+         "codebook_num_summary_card", "Numeric Summary Table",
+         "field_evaluations", "",
+         type = "codebook_num_summary",
+         note = "Dictionary-driven numeric summary statistics.",
+         pack = "codebook_explorer"),
+    card("codebook", "Visualisations|Categorical Variables",
+         "codebook_categorical", "Categorical Variables",
+         "codebook_cat_overall_card", "Categorical Variable Distribution",
+         "field_evaluations", "",
+         type = "codebook_cat_overall",
+         note = "Dictionary-driven categorical response chart.",
+         pack = "codebook_explorer"),
+    card("codebook", "Visualisations|Categorical Variables",
+         "codebook_categorical", "Categorical Variables",
+         "codebook_cat_summary_card", "Categorical Summary Table",
+         "field_evaluations", "",
+         type = "codebook_cat_summary",
+         note = "Dictionary-driven categorical counts and percentages.",
+         pack = "codebook_explorer"),
+    card("codebook", "Visualisations|Checkbox Variables",
+         "codebook_checkbox", "Checkbox Variables",
+         "codebook_cb_overall_card", "Checkbox Option Prevalence",
+         "field_evaluations", "",
+         type = "codebook_cb_overall",
+         note = "Dictionary-driven multi-select prevalence chart.",
+         pack = "codebook_explorer"),
+    card("codebook", "Visualisations|Checkbox Variables",
+         "codebook_checkbox", "Checkbox Variables",
+         "codebook_cb_summary_card", "Checkbox Summary Table",
+         "field_evaluations", "",
+         type = "codebook_cb_summary",
+         note = "Dictionary-driven multi-select counts and percentages.",
+         pack = "codebook_explorer")
   )
-  data.table::rbindlist(cards)
+  out <- data.table::rbindlist(cards)
+  if (!is.null(packs)) {
+    out <- out[pack %in% packs]
+  }
+  out
 }
 ```
 
@@ -392,8 +584,13 @@ suggest_study_rules <- function(dictionary = NULL, checks = NULL,
   }
   cards <- data.table::copy(data.table::as.data.table(templates))
   cards <- cards[, expected, with = FALSE]
-  daily <- "enrolment_by_site_day"
-  alternate <- "neonatal_enrolment_by_site_day"
+  # Auto-map study-neutral template datasets to neonatal-prefixed alternates
+  # when a neonatal study supplies only the cohort-prefixed table name.
+  alternates <- c(
+    enrolment_by_site_day = "neonatal_enrolment_by_site_day",
+    enrolment_by_site_week = "neonatal_enrolment_by_site_week",
+    undated_admissions = "neonatal_undated_admissions"
+  )
   tables <- names(source_catalogue)
   if (length(study_map) &&
       (!is.character(study_map) || is.null(names(study_map)) ||
@@ -401,10 +598,15 @@ suggest_study_rules <- function(dictionary = NULL, checks = NULL,
        any(!nzchar(study_map)) || !all(names(study_map) %in% cards$dataset))) {
     stop("Check the study dataset mapping.")
   }
-  if (daily %in% cards$dataset && !daily %in% names(study_map) &&
-      alternate %in% tables) {
-    if (daily %in% tables) stop("Select the daily enrolment dataset explicitly.")
-    study_map[daily] <- alternate
+  for (neutral_nm in names(alternates)) {
+    alt_nm <- alternates[[neutral_nm]]
+    if (neutral_nm %in% cards$dataset && !neutral_nm %in% names(study_map) &&
+        alt_nm %in% tables) {
+      if (neutral_nm %in% tables) {
+        stop("Select the ", neutral_nm, " dataset explicitly.")
+      }
+      study_map[neutral_nm] <- alt_nm
+    }
   }
   index <- match(cards$dataset, names(study_map))
   mapped <- !is.na(index)
@@ -673,9 +875,11 @@ write_study_rule_draft <- function(review,
   if (anyNA(idx)) {
     stop("Unknown card reference in draft reports.", call. = FALSE)
   }
+  # Keep only the canonical rules.csv columns before writing the draft file.
   cards <- data.table::copy(review$templates[idx])
   cards$card_title <- reports$title[keep]
   cards$module <- NULL
+  cards$pack <- NULL
 
   dir.create(draft_dir, recursive = TRUE, showWarnings = FALSE)
   rules_path <- file.path(draft_dir, "rules.csv")
@@ -890,7 +1094,7 @@ test_that("weekly totals use selected days and ignore stored totals", {
   draft$modules$decision[1] <- "Use"
   preview <- preview_study_rules(draft, tables, dates = start + c(1, 1))
   expect_equal(preview$total, 1L)
-  expect_equal(preview$outputs$neonatal_enrolment_weekly$enrolled_n, 1L)
+  expect_equal(preview$outputs$enrolment_weekly$enrolled_n, 1L)
   expect_equal(preview_study_rules(draft, tables)$total, 3L)
   tables$neonatal_enrolment_by_site_day <- daily
   expect_error(suggest_study_rules(source_catalogue = tables), "explicitly")
@@ -1291,8 +1495,8 @@ test_that("enabling screening module leaves prior four modules unchanged", {
     prev_four$outputs$lab_sample_completeness_card
   )
   expect_true(all(c(
-    "neonatal_screening_flow_card",
-    "neonatal_screening_reasons_card",
+    "screening_flow_card",
+    "screening_reasons_card",
     "screening_weekly_card",
     "clinical_screening_cases",
     "screening_linkage_worklist_card"
@@ -1405,8 +1609,8 @@ test_that("enabling followup module leaves prior five modules unchanged", {
   expect_identical(prev_six$total, prev_five$total)
   expect_identical(prev_six$curve, prev_five$curve)
   expect_identical(
-    prev_six$outputs$neonatal_screening_flow_card,
-    prev_five$outputs$neonatal_screening_flow_card
+    prev_six$outputs$screening_flow_card,
+    prev_five$outputs$screening_flow_card
   )
   expect_true(all(c(
     "followup_summary_card",
@@ -1521,4 +1725,755 @@ test_that("enabling clinical_explore module leaves all six prior modules unchang
     "clinical_measurement_summary_card"
   ) %in% names(prev_seven$outputs)))
 })
+```
+
+# Automated study rule builder (RG02)
+
+`chain_build_study_rules()` inspects a prepared folder (`data/prepared/` and
+`codebook.rda`), resolves approved table aliases via `table_map`, includes
+each standard RG01 pack card only when its dataset and required columns exist,
+and returns both the validated draft catalogue and a plain-language skipped
+report.
+
+```{r function-chain_build_study_rules}
+#' Read table column schemas from a prepared study directory
+#'
+#' Supports DF03 `.rda` groups, `.rds`, and `.csv` tables without modifying
+#' any files. Returns a canonically sorted named list of column-name vectors.
+#'
+#' @param prepared_dir Path to a prepared study directory (`data/prepared/`).
+#' @return Named list mapping table names to character vectors of column names.
+#' @noRd
+#' @filename rule_templates
+.inspect_prepared_schemas <- function(prepared_dir) {
+  if (!is.character(prepared_dir) || length(prepared_dir) != 1L ||
+      is.na(prepared_dir) || !dir.exists(prepared_dir)) {
+    stop(
+      "Prepared directory does not exist: ", prepared_dir,
+      ". Run notebook 02 before building rules.",
+      call. = FALSE
+    )
+  }
+
+  schemas <- list()
+  rda_files <- sort(list.files(
+    prepared_dir,
+    pattern = "\\.rda$",
+    full.names = TRUE
+  ))
+  rda_files <- rda_files[!basename(rda_files) %in% c("update.rda", "codebook.rda")]
+
+  for (f in rda_files) {
+    e <- new.env(parent = emptyenv())
+    objs <- load(f, envir = e)
+    for (nm in sort(objs)) {
+      val <- get(nm, envir = e, inherits = FALSE)
+      if (is.data.frame(val)) {
+        schemas[[nm]] <- names(val)
+      } else if (is.list(val) && !is.null(names(val))) {
+        for (sub_nm in sort(names(val))) {
+          if (is.data.frame(val[[sub_nm]])) {
+            schemas[[sub_nm]] <- names(val[[sub_nm]])
+          }
+        }
+      }
+    }
+  }
+
+  # Also inspect flat .rds or .csv tables if present in prepared_dir.
+  rds_files <- sort(list.files(prepared_dir, pattern = "\\.rds$", full.names = TRUE))
+  for (f in rds_files) {
+    nm <- sub("\\.rds$", "", basename(f))
+    if (!nm %in% names(schemas)) {
+      val <- readRDS(f)
+      if (is.data.frame(val)) schemas[[nm]] <- names(val)
+    }
+  }
+
+  if (length(schemas) == 0L) {
+    stop(
+      "No readable prepared tables found in: ", prepared_dir,
+      ". Check that notebook 02 saved .rda or .rds datasets.",
+      call. = FALSE
+    )
+  }
+  schemas[sort(names(schemas))]
+}
+
+#' Inspect canonical non-identifier field types from a prepared codebook
+#'
+#' @param codebook_path Path to `codebook.rda` (or `NULL`).
+#' @return Character vector of available canonical types (`numeric`,
+#'   `categorical`, `checkbox`).
+#' @noRd
+#' @filename rule_templates
+.inspect_codebook_types <- function(codebook_path) {
+  if (is.null(codebook_path) || !file.exists(codebook_path)) {
+    return(character())
+  }
+  e <- new.env(parent = emptyenv())
+  objs <- load(codebook_path, envir = e)
+  cb <- if ("codebook" %in% objs) {
+    get("codebook", envir = e, inherits = FALSE)
+  } else if (length(objs) >= 1L) {
+    get(objs[[1L]], envir = e, inherits = FALSE)
+  } else {
+    NULL
+  }
+  flds <- if (is.list(cb) && is.data.frame(cb$field_dictionary)) {
+    cb$field_dictionary
+  } else if (is.data.frame(cb)) {
+    cb
+  } else {
+    NULL
+  }
+  if (is.null(flds) || nrow(flds) == 0L) {
+    return(character())
+  }
+  clean <- .dashboard_dictionary_fields(flds)
+  sort(unique(as.character(clean$canonical_type)))
+}
+
+#' Build a draft study rule catalogue from prepared study files (RG02)
+#'
+#' Inspects `prepared_dir` (and optional `codebook.rda`), resolves approved
+#' table aliases through `table_map`, includes each card from the requested
+#' RG01 `packs` only when its dataset and required columns exist, and returns
+#' the validated 11-column catalogue alongside `included` and `skipped` reports.
+#'
+#' @param prepared_dir Path to a prepared study directory (`data/prepared/`).
+#' @param packs Character vector of RG01 pack names to include (defaults to
+#'   all eight packs).
+#' @param table_map Optional named character vector mapping template dataset
+#'   names to study-specific prepared table names (for example
+#'   `c(enrolment_by_site_day = "neonatal_enrolment_by_site_day")`).
+#' @param codebook_path Optional path to `codebook.rda` (defaults to
+#'   `file.path(prepared_dir, "codebook.rda")`).
+#' @param weekly Passed to [study_rule_templates()] (`"prepared"` or
+#'   `"selected_days"`).
+#' @return A named list with `rules` (validated 11-column `data.frame`),
+#'   `included` (`data.table`), `skipped` (`data.table`), `prepared_dir`
+#'   (character), and `available_tables` (character vector).
+#' @examples
+#' tmp <- tempfile("rg02-demo-")
+#' dir.create(tmp)
+#' enrolment_by_site_day <- data.frame(
+#'   site_code = "KL", date_enrol = as.Date("2026-10-01"),
+#'   enrolled_n = 3L, cumulative_n = 3L
+#' )
+#' save(enrolment_by_site_day, file = file.path(tmp, "enrolment.rda"))
+#' draft <- chain_build_study_rules(tmp, packs = "home_enrolment")
+#' nrow(draft$rules)
+#' unlink(tmp, recursive = TRUE)
+#' @export
+#' @filename rule_templates
+chain_build_study_rules <- function(prepared_dir,
+                                    packs = NULL,
+                                    table_map = NULL,
+                                    codebook_path = NULL,
+                                    weekly = c("prepared", "selected_days")) {
+  weekly <- match.arg(weekly)
+  schemas <- .inspect_prepared_schemas(prepared_dir)
+  templates <- study_rule_templates(weekly = weekly, packs = packs)
+
+  if (!is.null(table_map)) {
+    if (!is.character(table_map) || is.null(names(table_map)) ||
+        anyNA(table_map) || any(!nzchar(trimws(names(table_map))))) {
+      stop(
+        "Supply table_map as a named character vector mapping template ",
+        "dataset names to prepared table names.",
+        call. = FALSE
+      )
+    }
+  }
+
+  cb_file <- if (!is.null(codebook_path)) {
+    codebook_path
+  } else {
+    file.path(prepared_dir, "codebook.rda")
+  }
+  cb_types <- .inspect_codebook_types(cb_file)
+
+  base_cols <- c(
+    "section", "view_id", "view_title", "card_id", "card_title",
+    "type", "dataset", "date_field", "where", "fields", "note"
+  )
+  kept_rows <- list()
+  inc_rows <- list()
+  skip_rows <- list()
+
+  for (i in seq_len(nrow(templates))) {
+    row <- templates[i]
+    raw_ds <- as.character(row$dataset[[1L]])
+    resolved_ds <- if (!is.null(table_map) && raw_ds %in% names(table_map)) {
+      trimws(as.character(table_map[[raw_ds]]))
+    } else {
+      raw_ds
+    }
+    pack_name <- as.character(row$pack[[1L]])
+    cid <- as.character(row$card_id[[1L]])
+    ctype <- as.character(row$type[[1L]])
+
+    # Codebook explorer cards require both field_evaluations and matching
+    # canonical field types in codebook.rda.
+    if (identical(pack_name, "codebook_explorer")) {
+      req_cb_type <- if (startsWith(ctype, "codebook_num")) {
+        "numeric"
+      } else if (startsWith(ctype, "codebook_cat")) {
+        "categorical"
+      } else {
+        "checkbox"
+      }
+      if (!resolved_ds %in% names(schemas)) {
+        skip_rows[[length(skip_rows) + 1L]] <- data.table::data.table(
+          pack = pack_name, card_id = cid, dataset = resolved_ds,
+          reason = paste0("Missing prepared table: ", resolved_ds)
+        )
+        next
+      }
+      if (!req_cb_type %in% cb_types) {
+        skip_rows[[length(skip_rows) + 1L]] <- data.table::data.table(
+          pack = pack_name, card_id = cid, dataset = resolved_ds,
+          reason = paste0(
+            "No non-identifier '", req_cb_type, "' fields in codebook.rda"
+          )
+        )
+        next
+      }
+    } else {
+      if (!resolved_ds %in% names(schemas)) {
+        skip_rows[[length(skip_rows) + 1L]] <- data.table::data.table(
+          pack = pack_name, card_id = cid, dataset = resolved_ds,
+          reason = paste0("Missing prepared table: ", resolved_ds)
+        )
+        next
+      }
+      req_cols <- template_inputs(row)
+      avail_cols <- schemas[[resolved_ds]]
+      missing_cols <- setdiff(req_cols, avail_cols)
+      if (length(missing_cols) > 0L) {
+        skip_rows[[length(skip_rows) + 1L]] <- data.table::data.table(
+          pack = pack_name, card_id = cid, dataset = resolved_ds,
+          reason = paste0(
+            "Missing column(s) in ", resolved_ds, ": ",
+            paste(missing_cols, collapse = ", ")
+          )
+        )
+        next
+      }
+    }
+
+    card_df <- as.data.frame(row[, base_cols, with = FALSE],
+                             stringsAsFactors = FALSE)
+    card_df$dataset <- resolved_ds
+    kept_rows[[length(kept_rows) + 1L]] <- card_df
+    inc_rows[[length(inc_rows) + 1L]] <- data.table::data.table(
+      pack = pack_name,
+      card_id = cid,
+      dataset = resolved_ds,
+      card_title = as.character(row$card_title[[1L]])
+    )
+  }
+
+  rules_df <- if (length(kept_rows) > 0L) {
+    validate_study_cards(do.call(rbind, kept_rows))
+  } else {
+    as.data.frame(
+      stats::setNames(
+        replicate(length(base_cols), character(0L), simplify = FALSE),
+        base_cols
+      ),
+      stringsAsFactors = FALSE
+    )
+  }
+
+  included_dt <- if (length(inc_rows) > 0L) {
+    data.table::rbindlist(inc_rows, use.names = TRUE)
+  } else {
+    data.table::data.table(
+      pack = character(), card_id = character(),
+      dataset = character(), card_title = character()
+    )
+  }
+  skipped_dt <- if (length(skip_rows) > 0L) {
+    data.table::rbindlist(skip_rows, use.names = TRUE)
+  } else {
+    data.table::data.table(
+      pack = character(), card_id = character(),
+      dataset = character(), reason = character()
+    )
+  }
+
+  list(
+    rules = rules_df,
+    included = included_dt,
+    skipped = skipped_dt,
+    prepared_dir = normalizePath(prepared_dir, winslash = "/", mustWork = TRUE),
+    available_tables = names(schemas)
+  )
+}
+```
+
+```{r function-preview_template_pack}
+#' Preview selected rule template packs without changing approved rules
+#'
+#' Checks one or more RG01 template packs against a study's loaded tables,
+#' optional handler list, and active site/date filters. Returns proposed
+#' cards separated into compatible and incompatible items (with exact
+#' missing-input explanations) plus evaluated preview results for compatible
+#' cards. Never writes files or modifies stored rules.
+#'
+#' @param packs Character vector of one or more RG01 pack names.
+#' @param tables Named list of authorised study data frames (read-only).
+#' @param table_map Optional named character vector mapping template dataset
+#'   names to study-specific table names.
+#' @param codebook Optional prepared codebook list (for `codebook_explorer`).
+#' @param handlers Optional character vector of supported dashboard card types
+#'   (for example `c("total", "enrolment_curve", "table", "weekly_table")`).
+#'   When `NULL`, all standard template card types are accepted.
+#' @param sites Optional character vector of permitted/selected site codes.
+#' @param dates Optional length-2 `Date` vector (`c(start, end)`).
+#' @param weekly Weekly policy passed to [study_rule_templates()].
+#' @return A named list with `proposed_cards`, `compatible`, `incompatible`,
+#'   `previews`, and `summary`.
+#' @export
+#' @filename rule_templates
+preview_template_pack <- function(packs,
+                                  tables,
+                                  table_map = character(),
+                                  codebook = NULL,
+                                  handlers = NULL,
+                                  sites = NULL,
+                                  dates = NULL,
+                                  weekly = c("prepared", "selected_days")) {
+  weekly <- match.arg(weekly)
+  if (!is.list(tables) || is.data.frame(tables)) {
+    stop("Supply tables as a named list of data frames.", call. = FALSE)
+  }
+  if (length(table_map) > 0L) {
+    if (!is.character(table_map) || is.null(names(table_map)) ||
+        anyNA(table_map) || any(!nzchar(trimws(names(table_map)))) ||
+        any(!nzchar(trimws(table_map)))) {
+      stop(
+        "Supply table_map as a named character vector of non-empty names.",
+        call. = FALSE
+      )
+    }
+  }
+  if (!is.null(dates)) {
+    if (!inherits(dates, "Date") || length(dates) != 2L ||
+        anyNA(dates) || dates[1L] > dates[2L]) {
+      stop("Supply dates as a valid two-element Date range.", call. = FALSE)
+    }
+  }
+
+  templates <- study_rule_templates(weekly = weekly, packs = packs)
+  base_cols <- c(
+    "section", "view_id", "view_title", "card_id", "card_title",
+    "type", "dataset", "date_field", "where", "fields", "note"
+  )
+
+  # Reuse study-neutral to neonatal-prefixed auto-mapping when unambiguous.
+  alternates <- c(
+    enrolment_by_site_day = "neonatal_enrolment_by_site_day",
+    enrolment_by_site_week = "neonatal_enrolment_by_site_week",
+    undated_admissions = "neonatal_undated_admissions"
+  )
+  table_names <- names(tables)
+
+  # Inspect codebook field types if codebook_explorer is among the packs.
+  cb_types <- character()
+  if ("codebook_explorer" %in% packs && is.list(codebook)) {
+    f_tbl <- codebook$field_dictionary %||% codebook$fields
+    if (is.data.frame(f_tbl) && nrow(f_tbl) > 0L) {
+      f_clean <- .dashboard_dictionary_fields(f_tbl)
+      cb_types <- unique(as.character(f_clean$canonical_type))
+    }
+  }
+
+  proposed_rows <- list()
+  compat_rows <- list()
+  incompat_rows <- list()
+  previews <- list()
+
+  for (i in seq_len(nrow(templates))) {
+    row <- templates[i]
+    tpl_ds <- as.character(row$dataset[[1L]])
+    target_ds <- if (tpl_ds %in% names(table_map)) {
+      as.character(table_map[[tpl_ds]])
+    } else if (!tpl_ds %in% table_names &&
+               tpl_ds %in% names(alternates) &&
+               alternates[[tpl_ds]] %in% table_names) {
+      alternates[[tpl_ds]]
+    } else {
+      tpl_ds
+    }
+
+    card_type <- as.character(row$type[[1L]])
+    date_col <- trimws(as.character(row$date_field[[1L]]))
+    reason <- NULL
+
+    # Check handler compatibility first when caller restricts supported types.
+    if (!is.null(handlers) && !card_type %in% handlers) {
+      reason <- paste0("Unsupported study handler for card type '",
+                       card_type, "'.")
+    }
+
+    # Check dataset presence and required columns.
+    tbl <- if (is.null(reason) && target_ds %in% table_names) {
+      tables[[target_ds]]
+    } else {
+      NULL
+    }
+    if (is.null(reason) && (is.null(tbl) || !is.data.frame(tbl))) {
+      reason <- paste0("Missing dataset '", target_ds, "'.")
+    }
+
+    if (is.null(reason)) {
+      req_cols <- unique(c(
+        template_inputs(row),
+        if (nzchar(date_col)) date_col else character()
+      ))
+      miss_cols <- setdiff(req_cols, names(tbl))
+      if (length(miss_cols) > 0L) {
+        reason <- paste0(
+          "Missing column(s) in '", target_ds, "': ",
+          paste(miss_cols, collapse = ", "), "."
+        )
+      }
+    }
+
+    # Check codebook field availability for codebook_explorer cards.
+    if (is.null(reason) && identical(row$pack[[1L]], "codebook_explorer")) {
+      cid <- as.character(row$card_id[[1L]])
+      need_cb <- if (grepl("_num_", cid, fixed = TRUE)) {
+        "numeric"
+      } else if (grepl("_cat_", cid, fixed = TRUE)) {
+        "categorical"
+      } else if (grepl("_cb_", cid, fixed = TRUE)) {
+        "checkbox"
+      } else {
+        ""
+      }
+      if (nzchar(need_cb) && !need_cb %in% cb_types) {
+        reason <- paste0(
+          "Codebook has no non-identifier ", need_cb, " fields."
+        )
+      }
+    }
+
+    # Check filter column compatibility against active site and date filters.
+    if (is.null(reason) && !is.null(sites) && !"site_code" %in% names(tbl)) {
+      reason <- paste0(
+        "Filter column 'site_code' is missing from '", target_ds, "'."
+      )
+    }
+    if (is.null(reason) && !is.null(dates) && nzchar(date_col)) {
+      d_vals <- tbl[[date_col]]
+      if (!inherits(d_vals, "Date")) {
+        reason <- paste0(
+          "Date filter column '", date_col, "' in '", target_ds,
+          "' is not a Date."
+        )
+      }
+    }
+
+    if (!is.null(reason)) {
+      proposed_rows[[length(proposed_rows) + 1L]] <- data.table::data.table(
+        pack = row$pack[[1L]],
+        card_id = row$card_id[[1L]],
+        card_title = row$card_title[[1L]],
+        section = row$section[[1L]],
+        type = card_type,
+        dataset = target_ds,
+        status = "Missing input",
+        reason = reason
+      )
+      incompat_rows[[length(incompat_rows) + 1L]] <- data.table::data.table(
+        pack = row$pack[[1L]],
+        card_id = row$card_id[[1L]],
+        dataset = target_ds,
+        reason = reason
+      )
+      next
+    }
+
+    # Evaluate a read-only preview on a copy filtered by sites and dates.
+    work <- data.table::copy(data.table::as.data.table(tbl))
+    if ("site_code" %in% names(work)) {
+      keep_site <- !is.na(work$site_code) & work$site_code != "Total"
+      if (!is.null(sites)) {
+        keep_site <- keep_site & (work$site_code %in% sites)
+      }
+      work <- work[which(keep_site)]
+    }
+    if (!is.null(dates) && nzchar(date_col)) {
+      d_vals <- work[[date_col]]
+      keep_dt <- !is.na(d_vals) & d_vals >= dates[1L] & d_vals <= dates[2L]
+      work <- work[which(keep_dt)]
+    }
+
+    cid <- as.character(row$card_id[[1L]])
+    if (identical(card_type, "total")) {
+      fld <- trimws(as.character(row$fields[[1L]]))
+      fld <- strsplit(fld, "=", fixed = TRUE)[[1L]][[1L]]
+      tot <- if (nrow(work) > 0L) sum(as.numeric(work[[fld]]), na.rm = TRUE) else 0
+      previews[[cid]] <- list(
+        kind = "total",
+        total = tot,
+        n_rows = nrow(work)
+      )
+    } else if (identical(card_type, "enrolment_curve")) {
+      site_code <- date_enrol <- enrolled_n <- cumulative_n <- NULL
+      if (nrow(work) > 0L) {
+        work <- work[, list(enrolled_n = sum(enrolled_n)),
+                     by = list(site_code, date_enrol)]
+        data.table::setorder(work, site_code, date_enrol)
+        work[, cumulative_n := cumsum(enrolled_n), by = site_code]
+      }
+      previews[[cid]] <- list(
+        kind = "enrolment_curve",
+        total = if (nrow(work) > 0L) sum(work$enrolled_n) else 0,
+        data = as.data.frame(work, stringsAsFactors = FALSE)
+      )
+    } else if (identical(card_type, "weekly_table")) {
+      site_code <- study_week <- week_start <- week_end <- enrolled_n <- NULL
+      if (nrow(work) > 0L) {
+        work <- work[, list(enrolled_n = sum(enrolled_n)),
+                     by = list(site_code, study_week, week_start, week_end)]
+        data.table::setorder(work, site_code, study_week)
+      }
+      previews[[cid]] <- list(
+        kind = "table",
+        data = as.data.frame(work, stringsAsFactors = FALSE)
+      )
+    } else {
+      disp_cols <- intersect(template_inputs(row), names(work))
+      previews[[cid]] <- list(
+        kind = "table",
+        data = as.data.frame(work[, disp_cols, with = FALSE],
+                             stringsAsFactors = FALSE)
+      )
+    }
+
+    card_out <- as.data.frame(row[, base_cols, with = FALSE],
+                              stringsAsFactors = FALSE)
+    card_out$dataset <- target_ds
+    compat_rows[[length(compat_rows) + 1L]] <- card_out
+    proposed_rows[[length(proposed_rows) + 1L]] <- data.table::data.table(
+      pack = row$pack[[1L]],
+      card_id = cid,
+      card_title = row$card_title[[1L]],
+      section = row$section[[1L]],
+      type = card_type,
+      dataset = target_ds,
+      status = "Compatible",
+      reason = "Ready to preview."
+    )
+  }
+
+  proposed_dt <- if (length(proposed_rows) > 0L) {
+    data.table::rbindlist(proposed_rows, use.names = TRUE)
+  } else {
+    data.table::data.table(
+      pack = character(), card_id = character(), card_title = character(),
+      section = character(), type = character(), dataset = character(),
+      status = character(), reason = character()
+    )
+  }
+  compatible_df <- if (length(compat_rows) > 0L) {
+    validate_study_cards(do.call(rbind, compat_rows))
+  } else {
+    as.data.frame(
+      stats::setNames(
+        replicate(length(base_cols), character(0L), simplify = FALSE),
+        base_cols
+      ),
+      stringsAsFactors = FALSE
+    )
+  }
+  incompatible_dt <- if (length(incompat_rows) > 0L) {
+    data.table::rbindlist(incompat_rows, use.names = TRUE)
+  } else {
+    data.table::data.table(
+      pack = character(), card_id = character(),
+      dataset = character(), reason = character()
+    )
+  }
+
+  list(
+    proposed_cards = proposed_dt,
+    compatible = compatible_df,
+    incompatible = incompatible_dt,
+    previews = previews,
+    summary = list(
+      packs = packs,
+      total_cards = nrow(proposed_dt),
+      compatible_n = nrow(compatible_df),
+      incompatible_n = nrow(incompatible_dt),
+      is_compatible = nrow(compatible_df) > 0L && nrow(incompatible_dt) == 0L
+    )
+  )
+}
+```
+
+```{r tests-rs05_template_preview}
+testthat::test_that(
+  "RS05 preview_template_pack previews compatible packs and flags missing inputs",
+  {
+    daily <- data.frame(
+      site_code = c("Kilifi", "Kilifi", "Mbagathi"),
+      date_enrol = as.Date(c("2026-01-05", "2026-01-06", "2026-01-05")),
+      enrolled_n = c(3L, 2L, 4L),
+      stringsAsFactors = FALSE
+    )
+    weekly <- data.frame(
+      site_code = c("Kilifi", "Mbagathi"),
+      study_week = c(1L, 1L),
+      week_start = as.Date(c("2026-01-05", "2026-01-05")),
+      week_end = as.Date(c("2026-01-11", "2026-01-11")),
+      enrolled_n = c(5L, 4L),
+      stringsAsFactors = FALSE
+    )
+    undated <- data.frame(
+      site_code = "Kilifi", undated_n = 1L, stringsAsFactors = FALSE
+    )
+    tables <- list(
+      enrolment_by_site_day = daily,
+      enrolment_by_site_week = weekly,
+      undated_admissions = undated
+    )
+
+    # Compatible pack with site and date filters.
+    res <- preview_template_pack(
+      packs = "home_enrolment",
+      tables = tables,
+      sites = "Kilifi",
+      dates = as.Date(c("2026-01-05", "2026-01-05"))
+    )
+    testthat::expect_true(res$summary$is_compatible)
+    testthat::expect_identical(res$summary$compatible_n, 5L)
+    testthat::expect_identical(res$summary$incompatible_n, 0L)
+    testthat::expect_identical(res$previews$admissions_total$total, 3)
+    testthat::expect_identical(
+      unique(res$previews$enrolment_daily$data$site_code), "Kilifi"
+    )
+    # Input tables remain untouched.
+    testthat::expect_identical(nrow(tables$enrolment_by_site_day), 3L)
+
+    # Incompatible pack identifies exact missing datasets.
+    bad <- preview_template_pack(
+      packs = "kidms_lab_reports",
+      tables = tables
+    )
+    testthat::expect_false(bad$summary$is_compatible)
+    testthat::expect_identical(bad$summary$compatible_n, 0L)
+    testthat::expect_true(bad$summary$incompatible_n > 0L)
+    testthat::expect_true(all(grepl("Missing dataset", bad$incompatible$reason)))
+
+    # Unsupported handler is flagged cleanly.
+    no_curve <- preview_template_pack(
+      packs = "home_enrolment",
+      tables = tables,
+      handlers = c("total", "table")
+    )
+    testthat::expect_true("enrolment_curve" %in% no_curve$incompatible$card_id)
+    testthat::expect_true(any(grepl(
+      "Unsupported study handler", no_curve$incompatible$reason
+    )))
+  }
+)
+```
+
+```{r tests-rg01_rg02_rule_generation}
+testthat::test_that(
+  "RG01 all eight rule packs are valid, unique, and fit MySQL column limits",
+  {
+    all_tpl <- study_rule_templates()
+    expected_packs <- c(
+      "home_enrolment", "screening", "clinical_reports", "clinical_queries",
+      "followup", "kidms_lab_reports", "kidms_lab_queries", "codebook_explorer"
+    )
+    testthat::expect_setequal(unique(all_tpl$pack), expected_packs)
+    testthat::expect_identical(anyDuplicated(tolower(all_tpl$card_id)), 0L)
+
+    base_cols <- c(
+      "section", "view_id", "view_title", "card_id", "card_title",
+      "type", "dataset", "date_field", "where", "fields", "note"
+    )
+    cards_df <- as.data.frame(all_tpl[, base_cols, with = FALSE],
+                              stringsAsFactors = FALSE)
+    validated <- validate_study_cards(cards_df)
+    testthat::expect_identical(nrow(validated), nrow(all_tpl))
+
+    # Verify every single template card fits fixed MySQL column limits.
+    ds <- unique(validated$dataset)
+    reg <- data.frame(id = seq_along(ds), project_id = 22L, data_url = ds,
+                      stringsAsFactors = FALSE)
+    enc <- legacy_card_rows(validated, 22L, reg, off_key = 2L)
+    testthat::expect_identical(nrow(enc$process_rules), nrow(validated))
+
+    testthat::expect_error(
+      study_rule_templates(packs = "nonexistent_pack"),
+      "Unknown rule pack"
+    )
+  }
+)
+
+testthat::test_that(
+  "RG02 chain_build_study_rules builds packs from prepared_dir, table_map, and codebook",
+  {
+    tmp <- tempfile("rg02-test-")
+    dir.create(tmp, recursive = TRUE)
+    on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+
+    # Synthetic NeoKPN-style cohort-prefixed table + KIDMS lab + codebook.
+    neonatal_enrolment_by_site_day <- data.frame(
+      site_code = "KL", date_enrol = as.Date("2026-10-01"),
+      enrolled_n = 4L, cumulative_n = 4L
+    )
+    registered_cultures <- data.frame(
+      site_code = "KL", admission_n = 4L, blood_culture_linked_n = 3L,
+      single_culture_n = 2L, two_cultures_n = 1L, three_plus_cultures_n = 0L,
+      repeat_culture_n = 1L
+    )
+    field_evaluations <- data.frame(
+      site_code = "KL", variable_field_name = "weight", raw_value = "3000"
+    )
+    codebook <- list(
+      field_dictionary = data.frame(
+        variable_field_name = c("weight", "sex"),
+        field_type = c("text", "radio"),
+        text_validation_type = c("number", ""),
+        stringsAsFactors = FALSE
+      )
+    )
+    save(neonatal_enrolment_by_site_day, file = file.path(tmp, "enrolment.rda"))
+    save(registered_cultures, file = file.path(tmp, "lab.rda"))
+    save(field_evaluations, file = file.path(tmp, "fields.rda"))
+    save(codebook, file = file.path(tmp, "codebook.rda"))
+
+    draft <- chain_build_study_rules(
+      prepared_dir = tmp,
+      packs = c("home_enrolment", "kidms_lab_reports", "codebook_explorer"),
+      table_map = c(enrolment_by_site_day = "neonatal_enrolment_by_site_day")
+    )
+
+    testthat::expect_true("admissions_total" %in% draft$rules$card_id)
+    testthat::expect_true("registered_cultures_card" %in% draft$rules$card_id)
+    testthat::expect_true("codebook_num_overall_card" %in% draft$rules$card_id)
+    testthat::expect_true("codebook_cat_overall_card" %in% draft$rules$card_id)
+    # Checkbox cards skipped cleanly because codebook has no checkbox fields.
+    testthat::expect_false("codebook_cb_overall_card" %in% draft$rules$card_id)
+    testthat::expect_true("codebook_cb_overall_card" %in% draft$skipped$card_id)
+    # Alias rewritten in output dataset column.
+    adm_row <- draft$rules[draft$rules$card_id == "admissions_total", ]
+    testthat::expect_identical(adm_row$dataset, "neonatal_enrolment_by_site_day")
+
+    testthat::expect_error(
+      chain_build_study_rules(file.path(tmp, "missing")),
+      "does not exist"
+    )
+  }
+)
 ```
