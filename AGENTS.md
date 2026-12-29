@@ -48,9 +48,8 @@ relevant checks from the package root.
 
 ## Select the relevant skills
 
-Start R style work with `$r-tidyverse-style`. Apply the mandatory CHAIN
-rules for data.table, intuitive comments and Roxygen. Use only the skills
-needed for the task. Open the linked file if automatic discovery fails.
+Use [`$r-tidyverse-style`](.agents/skills/r-tidyverse-style/SKILL.md) for all R work.
+Select additional skills for the task. Open the linked file if discovery fails.
 
 | Task | Local skills |
 | --- | --- |
@@ -100,21 +99,14 @@ The shared tracker is in the chainShiny checkout at `dev/migrations/README.md`.
 
 ### Mandatory R style, intuitive comments and Roxygen
 
-Before writing, editing or reviewing R, read and apply the
-[mandatory R rules](dev/guidances/project.md#mandatory-r-style-and-comments).
-They apply to scripts, packages, Fusen flats, Shiny, tests, examples,
-templates and R chunks in R Markdown and Quarto.
-
-- Follow the R layout rules. Limit code and comments to 80 characters
-  per line. Use `data.table` by default.
-- For data.table work, use the [CHAIN data.table skill](.agents/skills/chain-data-table/SKILL.md).
-- Put a Roxygen block immediately above every R function, including
-  internal and local helpers. Document its purpose, every argument
-  with `@param` and the result with `@return`.
-- Put an intuitive comment above each meaningful stage. Explain the
-  study decision and its effect on the next result in plain English.
-- Check all three requirements in the changed code before completion.
-  Correct omissions even when the tests pass.
+Apply the [CHAIN R standard](.agents/skills/r-tidyverse-style/SKILL.md)
+when writing, editing or reviewing R. Use its
+[documentation rule](.agents/skills/r-tidyverse-style/SKILL.md#document-the-decision)
+for internal and nested helpers in place of any general requirement for
+Roxygen on every helper. Follow the
+[project checks](dev/guidances/project.md#mandatory-r-style-and-comments).
+Check the changed code even when tests pass. Report existing violations
+in the review scope. Leave unrelated code unchanged.
 
 ### Checks for all code
 

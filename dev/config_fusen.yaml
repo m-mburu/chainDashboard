@@ -142,7 +142,7 @@ flat_rule_engine.Rmd:
   inflate:
     flat_file: dev/rules/flat_rule_engine.Rmd
     vignette_name: .na
-    open_vignette: true
+    open_vignette: false
     check: false
     document: true
     overwrite: 'yes'

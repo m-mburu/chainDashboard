@@ -1494,3 +1494,80 @@ test_that("public rule_result, unavailable_result and failed_result keep stable 
   expect_identical(failed$message, "This result could not be calculated.")
 })
 ```
+
+```{r function-format_interval_rule}
+#' Format a single consistent heading for an interval-based dashboard rule
+#'
+#' Generates the display title and CSV export stem from the exact same event
+#' names, numeric limit, units, and boundary rule used by the calculation so
+#' screen headings and downloads can never diverge (RE04).
+#'
+#' @param start_event Non-empty character label for the start event (for
+#'   example `"admission"`).
+#' @param end_event Non-empty character label for the end event (for example
+#'   `"enrolment"`).
+#' @param limit Positive finite numeric scalar matching the calculation cut-off.
+#' @param units Non-empty character scalar for time units (default `"hours"`).
+#' @param boundary Character scalar: `"strict"` (`> limit`) or `"inclusive"`
+#'   (`>= limit`).
+#' @return A named list with `title` (human-readable heading) and `export_stem`
+#'   (safe file stem).
+#' @examples
+#' format_interval_rule("admission", "enrolment", limit = 72)
+#' @export
+#' @filename rule_engine
+format_interval_rule <- function(start_event,
+                                 end_event,
+                                 limit,
+                                 units = "hours",
+                                 boundary = c("strict", "inclusive")) {
+  boundary <- match.arg(boundary)
+  check_text <- function(x, nm) {
+    if (!is.character(x) || length(x) != 1L || is.na(x) || !nzchar(trimws(x))) {
+      stop("Supply ", nm, " as one non-empty string.", call. = FALSE)
+    }
+    trimws(x)
+  }
+  s_ev <- check_text(start_event, "start_event")
+  e_ev <- check_text(end_event, "end_event")
+  u_txt <- check_text(units, "units")
+  if (!is.numeric(limit) || length(limit) != 1L || is.na(limit) ||
+      !is.finite(limit) || limit <= 0) {
+    stop("Supply limit as one positive finite number.", call. = FALSE)
+  }
+
+  op_phrase <- if (identical(boundary, "strict")) {
+    paste0("more than ", limit, " ", u_txt)
+  } else {
+    paste0("at least ", limit, " ", u_txt)
+  }
+  title <- paste0(
+    toupper(substr(e_ev, 1L, 1L)), substr(e_ev, 2L, nchar(e_ev)),
+    " ", op_phrase, " after ", s_ev
+  )
+  slug <- function(x) gsub("[^a-z0-9]+", "_", tolower(x))
+  stem <- paste0(
+    slug(e_ev), "_",
+    if (identical(boundary, "strict")) "after_" else "at_least_",
+    limit, "_", slug(u_txt), "_from_", slug(s_ev)
+  )
+  list(title = title, export_stem = stem)
+}
+```
+
+```{r tests-re04_format_interval_rule}
+test_that("RE04 format_interval_rule keeps display title and export stem aligned", {
+  r72 <- format_interval_rule("admission", "enrolment", limit = 72,
+                              units = "hours", boundary = "strict")
+  expect_identical(r72$title, "Enrolment more than 72 hours after admission")
+  expect_identical(r72$export_stem, "enrolment_after_72_hours_from_admission")
+
+  r75 <- format_interval_rule("admission", "enrolment", limit = 75,
+                              units = "hours", boundary = "inclusive")
+  expect_identical(r75$title, "Enrolment at least 75 hours after admission")
+  expect_identical(r75$export_stem, "enrolment_at_least_75_hours_from_admission")
+
+  expect_error(format_interval_rule("", "enrolment", 72), "start_event")
+  expect_error(format_interval_rule("admission", "enrolment", -5), "positive")
+})
+```

@@ -408,3 +408,18 @@ test_that("public rule_result, unavailable_result and failed_result keep stable 
   expect_null(failed$value)
   expect_identical(failed$message, "This result could not be calculated.")
 })
+
+test_that("RE04 format_interval_rule keeps display title and export stem aligned", {
+  r72 <- format_interval_rule("admission", "enrolment", limit = 72,
+                              units = "hours", boundary = "strict")
+  expect_identical(r72$title, "Enrolment more than 72 hours after admission")
+  expect_identical(r72$export_stem, "enrolment_after_72_hours_from_admission")
+
+  r75 <- format_interval_rule("admission", "enrolment", limit = 75,
+                              units = "hours", boundary = "inclusive")
+  expect_identical(r75$title, "Enrolment at least 75 hours after admission")
+  expect_identical(r75$export_stem, "enrolment_at_least_75_hours_from_admission")
+
+  expect_error(format_interval_rule("", "enrolment", 72), "start_event")
+  expect_error(format_interval_rule("admission", "enrolment", -5), "positive")
+})

@@ -3,26 +3,21 @@ name: chain-r-documentation
 description: "Write or review Roxygen and intuitive study comments in R scripts, packages, Shiny, Fusen, R Markdown and Quarto."
 ---
 
-# r documentation for CHAIN
+# Check R documentation against the study workflow
 
-Follow [the project guide](../../../dev/guidances/project.md).
+Use the [CHAIN R standard](../r-tidyverse-style/SKILL.md#document-the-decision)
+to choose Roxygen2 or a short local comment.
+Follow the [project guide](../../../dev/guidances/project.md) for local checks.
 
-Trace one representative record from input to caller before writing.
-Check the [local style](../../../dev/guidances/project.md#mandatory-r-style-and-comments).
-
-- Put a Roxygen block immediately above every function, including local
-  and nested helpers. State the question and purpose. Give each argument,
-  including dots, an `@param`. Use `@return` for shape, units, key, ordering,
-  special values and side effects. Use `@noRd` for internal package helpers
-  that need no help page. Verify public examples and exports.
-- Above each meaningful stage, use one or two sentences. Start with a
-  direct verb. Explain the decision and how the next step uses the result.
-  Example: "Keep the site with the admission ID. Two sites can use the
-  same number, so a match on ID alone can attach the wrong specimen."
-- Check exclusions, time windows, unknowns and denominators against
-  the actual code. Keep longer explanations in notebook prose.
-- For comments-only changes compare parsed R expressions, retaining chunk
-  order and options. In Fusen, regenerate from the flat and inspect the
-  help and generated diff. Report unintended executable changes.
+1. Trace one representative record from input to caller. Check the full
+   key, exclusions, visit window, unknowns and denominator where relevant.
+2. Check formal documentation against the signature and actual result.
+   Verify public examples, exports and generated help. Use `@noRd` for
+   internal package functions that do not need a help page.
+3. Read each stage from the data manager's perspective. Correct an
+   explanation that promises more than the calculation delivers.
+4. For comments-only changes compare parsed R expressions, chunk order,
+   headers and options. In Fusen, regenerate from the owning flat and
+   inspect the help and generated diff. Report unintended changes.
 
 [roxygen2 function documentation](https://roxygen2.r-lib.org/articles/rd.html)

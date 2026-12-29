@@ -61,8 +61,8 @@ older version. If the previous result belongs in a different argument,
 use a named intermediate result and a direct call unless a supported
 pipe form is clearer.
 
-Keep public arguments, return values and imports stable. Put Roxygen
-immediately above each function, including helpers. For Fusen packages,
+Keep public arguments, return values and imports stable. Follow the
+project's R style skill for helper documentation. For Fusen packages,
 change the owning flat and regenerate the package files.
 
 ```r

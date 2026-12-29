@@ -28,9 +28,6 @@ report the gap or follow the user instruction and explain the difference.
 - Start with the study question. Name the input, row unit, key, date,
   site scope and missing-value rule. Explain why the selection matters.
   Give the data manager a way to check the result and correct an error.
-- Use descriptive `snake_case`, two spaces, `<-`, double quotes and
-  `TRUE` or `FALSE`. Limit lines to 80 characters. Use one statement per line.
-  Use blank lines between steps. Build complex arguments as named objects.
 - Prefer `data.table`. Copy shared inputs before changing them by reference.
   Keep a simple selection visible. Give each function one job. Extract a
   helper when it prevents a repeated error, removes duplication or makes
@@ -54,57 +51,12 @@ report the gap or follow the user instruction and explain the difference.
 
 ## Mandatory R style and comments
 
-Apply these rules to every R function and meaningful stage you write or
-change. When reviewing existing code, report violations in the reviewed
-scope. Preserve analytical meaning and leave unrelated code alone.
-
-### R layout
-
-- Use two spaces per level and descriptive `snake_case` names. Use `<-`
-  for assignment, `=` for named arguments, double quotes for strings and
-  `TRUE` or `FALSE` for logical values. Use spaces around operators and
-  after commas. Keep each line within 80 characters, including comments.
-- Use one statement per line. Keep related lines together. Separate
-  stages with a blank line. Keep the first parameter after `function(`.
-  Align later parameters under the first. Give each important argument,
-  list element or grouped calculation its own line in a long expression.
-- Use `data.table` by default. Convert inputs explicitly. Use `copy()`
-  before modifying a shared table by reference. Use `i` to filter, `j`
-  to select or calculate and `by` to group. Use `.N` for rows and
-  `uniqueN()` for distinct values. Explain exclusions before using
-  `na.rm = TRUE`. Check missing keys and required fields before counting.
-- Load packages explicitly. Qualify ambiguous calls. Build project paths
-  with `here()` or `file.path()`. Give chunks informative names. State
-  the population, units, outcome, reference group and denominator where
-  relevant. Keep important warnings visible.
-
-### Intuitive comments
-
-Trace one representative record from input to the next report, query or
-card. Write one or two sentences immediately above each meaningful stage.
-Start with a direct verb such as Keep, Join, Count or Flag. Explain what
-happens in study terms and why it matters. Let routine syntax speak for
-itself. Use plain British English.
-
-- For joins, name the full key, the records retained and the effect of
-  a missing or repeated match. Explain when a site must be part of the key.
-- For summaries, state what one row means, who contributes and how
-  missing or unknown answers affect the total or denominator.
-- For a visit window, limit or exception, identify the study rule or
-  source. Explain the effect of a fallback on the next calculation.
-- Put longer reasoning in notebook prose. Check each claim against the
-  code, its caller and a representative result.
-
-### Roxygen for every function
-
-Put a `#'` block immediately above each function definition, including
-internal helpers, nested functions and functions in scripts and notebooks.
-Give a short title and a description of the purpose. Document every
-argument with `@param`, including `...` when present. Use `@return` to
-describe the type, shape, row unit and any special result. Document keys,
-units, assumptions, missing values and side effects where they affect use.
-Use `@noRd` for an internal package helper that needs no separate help
-page. Preserve public exports and generated documentation.
+Apply the [CHAIN R standard](../../.agents/skills/r-tidyverse-style/SKILL.md)
+to new and changed R, including tests, Fusen flats, examples, templates
+and notebook chunks. Use its [documentation rule](../../.agents/skills/r-tidyverse-style/SKILL.md#document-the-decision)
+and [worked examples](../../.agents/skills/r-tidyverse-style/SKILL.md#isolate-a-card-failure).
+Check [documentation against the caller](../../.agents/skills/chain-r-documentation/SKILL.md).
+Report existing issues in scope during reviews.
 
 ### Example of an internal package helper
 
@@ -138,8 +90,8 @@ Review the full task diff against the plan and this guide. Check each
 applicable item. Correct failures within scope and repeat the check.
 
 - [ ] Check R layout, names, spacing and the 80-character limit.
-- [ ] Check each changed function's Roxygen title, purpose, parameters
-      and return value against its signature and actual behaviour.
+- [ ] Check Roxygen against the signature and result where required.
+      Check local helper comments against their purpose and behaviour.
 - [ ] Trace one record through each changed calculation. Check that the
       comments explain the decision and its effect on the result.
 - [ ] Each function and chunk has one purpose. Intermediate results have
