@@ -1,0 +1,2272 @@
+---
+title: "Shared visualisations, codebook plots, flow diagrams, and preview builders"
+output: html_document
+editor_options:
+  chunk_output_type: console
+---
+
+```{r development, include=FALSE}
+library(testthat)
+```
+
+# Pure non-reactive plots, formatters, flow diagrams, and preview dashboard (ES07 Wave 4)
+
+```{r function-visualisations_and_flows}
+#' Choose the download format for one dashboard card
+#'
+#' @param type The presentation renderer type.
+#' @return A file extension for a table or plot, or NULL for a headline value.
+#' @export
+#' @filename visualisations_and_flows
+component_export_format <- function(type) {
+  switch(
+    type,
+    trend = ,
+    diagram = ,
+    plot = "png",
+    sites = ,
+    queries = ,
+    table = "csv",
+    NULL
+  )
+}
+
+#' Show when the checked dashboard copy became available
+#'
+#' @param timestamp UTC publication time as ISO text or a POSIXct value.
+#' @param tz Study time zone. Use UTC if the zone is absent or invalid.
+#' @return The time with its UTC offset, or NULL for an unknown time.
+#' @export
+#' @filename visualisations_and_flows
+format_refresh_timestamp <- function(timestamp, tz = "UTC") {
+  if (length(timestamp) != 1L || is.na(timestamp)) {
+    return(NULL)
+  }
+  if (is.character(timestamp)) {
+    timestamp <- as.POSIXct(
+      timestamp, format = "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"
+    )
+  }
+  if (!inherits(timestamp, "POSIXct") || !is.finite(timestamp)) {
+    return(NULL)
+  }
+  if (!is.character(tz) || length(tz) != 1L || !tz %in% OlsonNames()) {
+    tz <- "UTC"
+  }
+
+  # The worker and the study can use different time zones.
+  local_time <- format(timestamp, "%Y-%m-%d %H:%M:%S %Z", tz = tz)
+  offset <- format(timestamp, "%z", tz = tz)
+  offset <- paste0(substr(offset, 1, 3), ":", substr(offset, 4, 5))
+  paste0("Last successful update ", local_time, " (UTC", offset, ")")
+}
+
+#' Build a high-contrast dashboard ggplot2 theme
+#'
+#' Replaces `theme_minimal()`'s faint grey text and absent axis lines with dark
+#' typography, clear axis lines and subtle major gridlines so charts stay easy
+#' to read on screen and in exported PNGs.
+#'
+#' @param base_size Base font size in points.
+#' @return A `ggplot2` theme object.
+#' @export
+#' @filename visualisations_and_flows
+chain_plot_theme <- function(base_size = 12.5) {
+  # Start from a minimal theme and set only the colours and spacing the
+  # network uses, so a new card inherits the house style without extra work.
+  # Start from a minimal theme and set only the colours and spacing the
+  # network uses, so a new card inherits the house style without extra work.
+  ggplot2::theme_minimal(base_size = base_size) +
+    ggplot2::theme(
+      text = ggplot2::element_text(colour = "#122630"),
+      plot.title.position = "plot",
+      plot.margin = ggplot2::margin(8, 14, 8, 8),
+      plot.title = ggplot2::element_text(
+        colour = "#0F2630",
+        face = "bold",
+        size = ggplot2::rel(1.06),
+        margin = ggplot2::margin(b = 4)
+      ),
+      plot.subtitle = ggplot2::element_text(
+        colour = "#243D4A",
+        size = ggplot2::rel(0.84),
+        margin = ggplot2::margin(b = 8)
+      ),
+      axis.title = ggplot2::element_text(
+        colour = "#122630",
+        face = "bold",
+        size = ggplot2::rel(0.96)
+      ),
+      axis.title.x = ggplot2::element_text(margin = ggplot2::margin(t = 8)),
+      axis.title.y = ggplot2::element_text(margin = ggplot2::margin(r = 8)),
+      axis.text = ggplot2::element_text(
+        colour = "#18303B",
+        size = ggplot2::rel(0.92)
+      ),
+      axis.line = ggplot2::element_line(colour = "#3B5562", linewidth = 0.55),
+      axis.ticks = ggplot2::element_line(colour = "#3B5562", linewidth = 0.45),
+      panel.grid.major = ggplot2::element_line(
+        colour = "#DCE6EC",
+        linewidth = 0.4
+      ),
+      panel.grid.minor = ggplot2::element_blank(),
+      legend.title = ggplot2::element_text(
+        colour = "#122630",
+        face = "bold",
+        size = ggplot2::rel(0.92)
+      ),
+      legend.text = ggplot2::element_text(
+        colour = "#18303B",
+        size = ggplot2::rel(0.9)
+      ),
+      strip.text = ggplot2::element_text(
+        colour = "#122630",
+        face = "bold",
+        size = ggplot2::rel(0.95)
+      )
+    )
+}
+
+#' Choose horizontal or angled x-axis text based on label width and count
+#'
+#' Keeps labels horizontal when there is enough horizontal space and rotates
+#' them only when the category count or label widths would otherwise collide.
+#'
+#' @param labels Character vector of x-axis category labels (may include `\n`).
+#' @param max_horizontal Maximum categories to keep horizontal by default.
+#' @param max_line_chars Maximum width of any single label line before rotating.
+#' @param max_total_chars Maximum combined line-width budget before rotating.
+#' @param angle Rotation angle in degrees when labels need tilting.
+#' @return A `ggplot2::element_text()` specification for `axis.text.x`.
+#' @export
+#' @filename visualisations_and_flows
+x_axis_text_theme <- function(labels,
+                              max_horizontal = 6L,
+                              max_line_chars = 18L,
+                              max_total_chars = 75L,
+                              angle = 30) {
+  unique_labels <- unique(stats::na.omit(as.character(labels)))
+  if (!length(unique_labels)) {
+    return(ggplot2::element_text(angle = 0, hjust = 0.5))
+  }
+
+  # Measure each label by its widest wrapped line rather than total length.
+  line_widths <- vapply(unique_labels, function(lbl) {
+    lines <- strsplit(lbl, "\n", fixed = TRUE)[[1L]]
+    max(nchar(lines), 0L)
+  }, integer(1))
+
+  needs_angle <- length(unique_labels) > max_horizontal ||
+    max(line_widths) > max_line_chars ||
+    sum(line_widths) > max_total_chars
+
+  if (isTRUE(needs_angle)) {
+    return(ggplot2::element_text(angle = angle, hjust = 1, vjust = 1))
+  }
+
+  ggplot2::element_text(angle = 0, hjust = 0.5, vjust = 0.5)
+}
+
+#' Read named headline totals from an evaluated result
+#'
+#' @param result A typed `chain_rule_result` or plain value.
+#' @return The named totals list, or NULL when the result has none.
+#' @export
+#' @filename visualisations_and_flows
+component_totals <- function(result) {
+  if (inherits(result, "chain_rule_result")) {
+    return(result$totals)
+  }
+  NULL
+}
+
+#' Return the table inside an evaluated result
+#'
+#' @param result A typed or plain evaluated result.
+#' @return A data frame when one is available, otherwise NULL.
+#' @export
+#' @filename visualisations_and_flows
+component_table <- function(result) {
+  if (inherits(result, "chain_rule_result")) {
+    result <- result$value
+  }
+  if (is.data.frame(result)) result else NULL
+}
+
+#' Draw a neutral empty or unavailable chart state
+#'
+#' @param message A safe message for the card.
+#' @return A ggplot with one centred annotation.
+#' @export
+#' @filename visualisations_and_flows
+empty_rule_plot <- function(message) {
+  ggplot2::ggplot() +
+    ggplot2::annotate("text", x = 0, y = 0, label = message) +
+    ggplot2::theme_void()
+}
+
+#' Draw an enrolment trend from the summary's own rows
+#'
+#' @param value The `enrolment_summary` table with `month` and `enrolled`.
+#' @return A ggplot whose monthly totals sum to the reported period total.
+#' @export
+#' @filename visualisations_and_flows
+enrolment_trend_plot <- function(value) {
+  if (!is.data.frame(value) || !all(c("month", "enrolled") %in% names(value))) {
+    return(empty_rule_plot("No monthly enrolment rows are available."))
+  }
+  data <- data.table::as.data.table(value)
+  monthly <- data[, .(enrolled = sum(enrolled)), by = month]
+  data.table::setorder(monthly, month)
+  total <- sum(monthly$enrolled)
+
+  ggplot2::ggplot(monthly, ggplot2::aes(x = month, y = enrolled)) +
+    ggplot2::geom_line(colour = "#176078", linewidth = 1) +
+    ggplot2::geom_point(colour = "#176078", size = 2.5) +
+    ggplot2::scale_x_date(date_labels = "%b %Y") +
+    ggplot2::scale_y_continuous(labels = scales::label_comma()) +
+    ggplot2::labs(
+      x = NULL, y = "Participants enrolled",
+      subtitle = paste("Total:", format(total, big.mark = ","))
+    ) +
+    chain_plot_theme()
+}
+
+#' Draw a typed plot specification without changing its data
+#'
+#' @param spec A `chain_rule_result` or plain data frame for one plot card.
+#' @return A ggplot for cumulative or line series, or a typed empty state.
+#' @export
+#' @filename visualisations_and_flows
+rule_plot <- function(spec) {
+  value <- spec
+  plot_type <- NULL
+  if (inherits(spec, "chain_rule_result")) {
+    if (inherits(spec$chart, "ggplot")) return(spec$chart)
+    plot_type <- spec$plot_type
+    if (!identical(spec$kind, "plot_spec")) {
+      return(empty_rule_plot("This result is not available as a chart."))
+    }
+    value <- spec$value
+  }
+  if (is.data.frame(value) && nrow(value) == 0L) {
+    return(empty_rule_plot("No records match these filters."))
+  }
+  if (identical(plot_type, "enrolment_trend")) {
+    return(enrolment_trend_plot(value))
+  }
+  if (!is.data.frame(value) || ncol(value) == 0L) {
+    return(empty_rule_plot("No chart data are available for these filters."))
+  }
+  data <- as.data.frame(value, stringsAsFactors = FALSE)
+
+  # Preview chart columns are ordered as the selected variables and grouping.
+  preview_types <- c("scatter", "scatterplot", "distribution", "distribution_by_group",
+                     "category")
+  if (length(plot_type) == 1L && plot_type %in% preview_types) {
+    first <- names(data)[[1L]]
+    second <- if (ncol(data) > 1L) names(data)[[2L]]
+    chart <- switch(
+      plot_type,
+      scatter = ,
+      scatterplot = ggplot2::ggplot(
+        data, ggplot2::aes(x = .data[[first]], y = .data[[second]])
+      ) + ggplot2::geom_point(colour = "#176078", alpha = 0.75),
+      distribution = ggplot2::ggplot(data, ggplot2::aes(x = .data[[first]])) +
+        ggplot2::geom_histogram(bins = 12L, fill = "#176078"),
+      distribution_by_group = ggplot2::ggplot(
+        data, ggplot2::aes(x = factor(.data[[second]]), y = .data[[first]])
+      ) + ggplot2::geom_boxplot(fill = "#b0d3dc") + ggplot2::labs(x = second),
+      category = if (is.null(second)) {
+        ggplot2::ggplot(data, ggplot2::aes(x = .data[[first]])) +
+          ggplot2::geom_bar(fill = "#176078")
+      } else {
+        ggplot2::ggplot(
+          data, ggplot2::aes(x = .data[[first]], fill = .data[[second]])
+        ) + ggplot2::geom_bar(position = "dodge")
+      }
+    )
+    return(chart + chain_plot_theme())
+  }
+
+  if (identical(plot_type, "cumulative") &&
+      all(c("cumulative", "count") %in% names(data))) {
+    fields <- setdiff(names(data), c("cumulative", "count", "All"))
+    temporal <- vapply(data[fields], function(column) {
+      inherits(column, "Date") || inherits(column, "POSIXt")
+    }, logical(1))
+    numeric <- vapply(data[fields], is.numeric, logical(1))
+    axis_fields <- c(fields[temporal], fields[numeric])
+    if (!length(axis_fields)) {
+      return(empty_rule_plot("This chart has no date or numeric axis."))
+    }
+    x_field <- axis_fields[[1L]]
+    groups <- setdiff(fields, x_field)
+    mapping <- if (length(groups) > 0L) {
+      group_field <- groups[[1L]]
+      ggplot2::aes(
+        x = .data[[x_field]], y = .data$cumulative,
+        colour = .data[[group_field]], group = .data[[group_field]]
+      )
+    } else {
+      ggplot2::aes(x = .data[[x_field]], y = .data$cumulative, group = 1)
+    }
+    plot <- ggplot2::ggplot(data, mapping) +
+      ggplot2::geom_line(linewidth = 1) +
+      ggplot2::geom_point(size = 2) +
+      ggplot2::scale_y_continuous(labels = scales::label_comma()) +
+      ggplot2::labs(x = NULL, y = "Cumulative count", colour = NULL) +
+      chain_plot_theme()
+    if (inherits(data[[x_field]], "Date")) {
+      plot <- plot + ggplot2::scale_x_date(date_labels = "%d %b")
+    }
+    return(plot)
+  }
+  if (identical(plot_type, "line") && ncol(data) >= 2L) {
+    return(
+      ggplot2::ggplot(
+        data,
+        ggplot2::aes(x = .data[[names(data)[[1L]]]],
+                     y = .data[[names(data)[[2L]]]])
+      ) +
+        ggplot2::geom_line(colour = "#176078", linewidth = 1) +
+        ggplot2::geom_point(size = 2) +
+        ggplot2::labs(x = NULL, y = NULL) +
+        chain_plot_theme()
+    )
+  }
+
+  empty_rule_plot("This chart type is not yet available in the prototype.")
+}
+
+#' Format the inclusive reporting period
+#'
+#' @param dates Start and end dates.
+#' @return A label with both dates.
+#' @export
+#' @filename visualisations_and_flows
+format_period <- function(dates) {
+  paste(format(dates, "%d %b %Y"), collapse = " to ")
+}
+
+#' Format an operational count or rate for a dashboard card
+#'
+#' @param value An event count or a proportion.
+#' @param field The statistic name.
+#' @param message Optional display text for a missing value.
+#' @return A display label for the value.
+#' @export
+#' @filename visualisations_and_flows
+format_stat <- function(value, field, message = NULL) {
+  if (is.list(value) && length(value) == 1L) {
+    value <- value[[1L]]
+  }
+  if (!length(value)) {
+    return("Unavailable")
+  }
+  if (all(is.na(value))) {
+    return(message %||% "No data")
+  }
+  if (identical(field, "rate")) {
+    return(sprintf("%.1f%%", value * 100))
+  }
+
+  format(value, big.mark = ",", trim = TRUE)
+}
+
+#' Draw the cumulative enrolment series for the selected records
+#'
+#' @param trend A data frame with dates and cumulative event counts.
+#' @return A ggplot with an empty-state annotation when no rows match.
+#' @export
+#' @filename visualisations_and_flows
+enrolment_plot <- function(trend) {
+  # Say that nothing matched rather than drawing empty axes. An empty plot
+  # would look like a failed load instead of a filter with no records.
+  if (nrow(trend) == 0L) {
+    return(
+      ggplot2::ggplot() +
+        ggplot2::annotate(
+          "text", x = 0, y = 0,
+          label = "No enrolment records match the filters."
+        ) +
+        ggplot2::theme_void()
+    )
+  }
+
+  plot <- ggplot2::ggplot(
+    trend,
+    ggplot2::aes(x = .data$date, y = .data$enrolled)
+  ) +
+    ggplot2::scale_x_date(date_labels = "%d %b") +
+    ggplot2::scale_y_continuous(labels = scales::label_comma()) +
+    ggplot2::labs(x = NULL, y = "Enrolment events") +
+    chain_plot_theme() +
+    ggplot2::theme(
+      panel.grid.minor = ggplot2::element_blank(),
+      panel.grid.major.x = ggplot2::element_blank(),
+      plot.margin = ggplot2::margin(12, 16, 12, 8),
+      axis.title.y = ggplot2::element_text(margin = ggplot2::margin(r = 10))
+    )
+
+  # Show a single day as a point. An area under one point would look like a
+  # trend across a period that has only one day.
+  if (nrow(trend) == 1L) {
+    return(plot + ggplot2::geom_point(colour = "#176078", size = 3))
+  }
+
+  plot +
+    ggplot2::geom_area(fill = "#dceff4") +
+    ggplot2::geom_line(colour = "#176078", linewidth = 1.1)
+}
+
+#' Select the data frame exported from the current view
+#'
+#' @param snapshot The current view and its evaluated results. `components`
+#'   supplies the presentation records so one component can be resolved
+#'   through its `process_rule_id`.
+#' @param unavailable Fallback when the result has no usable table.
+#' @return A table with readable column names for display and download. The
+#'   same function prepares the on-screen table and the CSV, so their values
+#'   and units cannot diverge. A component's declared `projection` is passed
+#'   to the formatter, so approved fields such as a denominator or period
+#'   reach the card and the file instead of being inferred away.
+#' @export
+#' @filename visualisations_and_flows
+export_table <- function(snapshot, unavailable = data.frame(
+                           Status = "This result is unavailable.",
+                           stringsAsFactors = FALSE
+                         )) {
+  # A prepared report has already applied its projection, so its export
+  # table is the authoritative one.
+  prepared <- snapshot[["export_table"]]
+  if (is.data.frame(prepared) && ncol(prepared) > 0L) {
+    return(prepared)
+  }
+  id <- snapshot$view$csv_component
+  components <- snapshot$components
+  component <- NULL
+  if (is.list(components) && length(components) > 0L) {
+    matching <- which(vapply(components, function(item) {
+      identical(as.character(item$id), as.character(id))
+    }, logical(1)))
+    if (length(matching) > 0L) {
+      component <- components[[matching[[1L]]]]
+    }
+  }
+  if (is.null(component)) {
+    component <- list(id = as.character(id))
+  }
+  display <- component_display_table(
+    snapshot$results,
+    component,
+    unavailable = unavailable
+  )
+  # Append dynamic result columns (such as per-drug AST columns) after the
+  # declared projection so fixed contracts and CSV exports stay aligned.
+  result <- resolve_component_result(
+    snapshot$results,
+    component
+  )
+  extra <- if (inherits(result, "chain_rule_result")) {
+    result$extra_columns
+  }
+  if (is.data.frame(display) && is.data.frame(extra) &&
+      ncol(extra) > 0L && nrow(extra) == nrow(display)) {
+    new_cols <- setdiff(names(extra), names(display))
+    if (length(new_cols) > 0L) {
+      display <- cbind(
+        display,
+        as.data.frame(extra[, new_cols, drop = FALSE], stringsAsFactors = FALSE)
+      )
+      rownames(display) <- NULL
+    }
+  }
+  display
+}
+
+#' Plot an overall histogram for a codebook-evaluated numeric variable
+#'
+#' @param plotted_dt `plotted` data.table from
+#'   `chainDashboard::summarise_codebook_numeric()` with numeric `value`.
+#' @param title Plot title (typically the REDCap question label).
+#' @param subtitle Denominator and missingness subtitle.
+#' @param x_label X-axis label.
+#' @return A `ggplot` object.
+#' @export
+#' @filename visualisations_and_flows
+plot_codebook_numeric_overall <- function(plotted_dt,
+                                          title,
+                                          subtitle = NULL,
+                                          x_label = "Value") {
+  # Draw one histogram for all sites. The reader can then judge the spread of
+  # the measurement before comparing one site with another.
+  dt <- data.table::as.data.table(plotted_dt)
+  # Place the median line where the reader can compare it with the bars. A
+  # missing value is left out of the median rather than counted as zero.
+  med_val <- stats::median(dt$value, na.rm = TRUE)
+
+  ggplot2::ggplot(dt, ggplot2::aes(x = value)) +
+    ggplot2::geom_histogram(
+      bins = 22L,
+      fill = "#176078",
+      colour = "white",
+      alpha = 0.92
+    ) +
+    ggplot2::geom_vline(
+      xintercept = med_val,
+      linetype = "dashed",
+      colour = "#B83A2D",
+      linewidth = 0.85
+    ) +
+    ggplot2::labs(
+      title = title,
+      subtitle = paste0(subtitle, " | Median: ", round(med_val, 2)),
+      x = x_label,
+      y = "Records with valid numeric value"
+    ) +
+    chain_plot_theme()
+}
+
+#' Plot a split-group numeric distribution (violin + boxplot or boxplot)
+#'
+#' @param plotted_dt `plotted` data.table from
+#'   `chainDashboard::summarise_codebook_numeric()` with `group_col` and
+#'   numeric `value`.
+#' @param group_col Grouping column name (for example `"split_group"` or
+#'   `"site_code"`).
+#' @param title Plot title.
+#' @param subtitle Denominator and missingness subtitle.
+#' @param x_label X-axis label (human-readable split variable name).
+#' @param y_label Y-axis label (target numeric variable).
+#' @param plot_style `"violin_box"` (PB-SAM-style violin with inner boxplot)
+#'   or `"boxplot"`.
+#' @return A `ggplot` object.
+#' @export
+#' @filename visualisations_and_flows
+plot_codebook_numeric_split <- function(plotted_dt,
+                                        group_col = "split_group",
+                                        title,
+                                        subtitle = NULL,
+                                        x_label = "Group",
+                                        y_label = "Value",
+                                        plot_style = c("violin_box",
+                                                       "boxplot")) {
+  plot_style <- match.arg(plot_style)
+  dt <- data.table::copy(data.table::as.data.table(plotted_dt))
+  # Count the records in each split group, so the axis states how many records
+  # stand behind each box and a small group is not read as a firm result.
+  dt[, .grp := as.character(get(group_col))]
+  counts <- dt[, .(.n = .N), by = .grp]
+  # Show the count under each group name, because a reader comparing sites
+  # needs the denominator beside the distribution it produced.
+  counts[, .grp_lbl := paste0(.grp, "\n(n=", format(.n, big.mark = ","), ")")]
+  # Attach that label to every record, keeping all records even if a group is
+  # missing from the counts table, so no record silently leaves the plot.
+  dt <- merge(
+    dt,
+    counts[, .(.grp, .grp_lbl)],
+    by = ".grp",
+    all.x = TRUE,
+    sort = FALSE
+  )
+
+  p <- ggplot2::ggplot(
+    dt,
+    ggplot2::aes(x = .grp_lbl, y = value, fill = .grp)
+  )
+
+  if (identical(plot_style, "violin_box")) {
+    # Draw violins only when at least one group has >= 3 observations. A violin
+    # needs several values to show a shape, so a group with one or two records
+    # keeps the plain box.
+    if (any(counts$.n >= 3L)) {
+      p <- p + ggplot2::geom_violin(
+        alpha = 0.35,
+        colour = NA,
+        trim = FALSE,
+        show.legend = FALSE
+      )
+    }
+    p <- p + ggplot2::geom_boxplot(
+      width = 0.22,
+      alpha = 0.85,
+      colour = "#122630",
+      outlier.alpha = 0.55,
+      show.legend = FALSE
+    )
+  } else {
+    p <- p + ggplot2::geom_boxplot(
+      alpha = 0.85,
+      colour = "#122630",
+      outlier.alpha = 0.55,
+      show.legend = FALSE
+    )
+  }
+
+  p +
+    ggplot2::scale_fill_brewer(palette = "Dark2") +
+    ggplot2::labs(
+      title = title,
+      subtitle = subtitle,
+      x = x_label,
+      y = y_label
+    ) +
+    chain_plot_theme() +
+    ggplot2::theme(
+      axis.text.x = x_axis_text_theme(counts$.grp_lbl)
+    )
+}
+
+#' Plot an overall bar chart for a codebook-evaluated categorical variable
+#'
+#' @param overall_dt `overall` data.table from
+#'   `chainDashboard::summarise_codebook_categorical()`.
+#' @param title Plot title.
+#' @param subtitle Denominator and missingness subtitle.
+#' @param scale `"percent"` or `"count"`.
+#' @return A `ggplot` object.
+#' @export
+#' @filename visualisations_and_flows
+plot_codebook_categorical_overall <- function(overall_dt,
+                                              title,
+                                              subtitle = NULL,
+                                              scale = c("percent", "count")) {
+  scale <- match.arg(scale)
+  dt <- data.table::copy(data.table::as.data.table(overall_dt))
+  # Keep the answers in the dictionary's own order, flipped so the first choice
+  # sits at the top, so a reader scans a form in the order the form presents.
+  dt[, label := factor(label, levels = rev(unique(label)))]
+  # Take the bar length and the axis title from the chosen scale. Percent
+  # answers the share of answered records; count answers how many records
+  # gave that answer.
+  y_col <- if (identical(scale, "percent")) "percent_answered" else "n"
+  y_lab <- if (identical(scale, "percent")) {
+    "Percent of answered (%)"
+  } else {
+    "Records (n)"
+  }
+  dt[, .y_val := dt[[y_col]]]
+  # Print the count beside every bar as well as the length, so a reader can
+  # still see how many records stand behind a small percentage.
+  dt[, .txt := if (identical(scale, "percent")) {
+    sprintf("%.1f%% (n=%s)", percent_answered, format(n, big.mark = ","))
+  } else {
+    sprintf("%s (%.1f%%)", format(n, big.mark = ","), percent_answered)
+  }]
+
+  ggplot2::ggplot(dt, ggplot2::aes(x = label, y = .y_val)) +
+    ggplot2::geom_col(fill = "#176078", width = 0.65, alpha = 0.92) +
+    ggplot2::geom_text(
+      ggplot2::aes(label = .txt),
+      hjust = -0.1,
+      size = 3.8,
+      colour = "#0F2630"
+    ) +
+    ggplot2::coord_flip() +
+    ggplot2::scale_y_continuous(
+      expand = ggplot2::expansion(mult = c(0, 0.24))
+    ) +
+    ggplot2::labs(
+      title = title,
+      subtitle = subtitle,
+      x = NULL,
+      y = y_lab
+    ) +
+    chain_plot_theme()
+}
+
+#' Plot a split-group stacked bar chart for a categorical variable
+#'
+#' @param by_group_dt `by_group` data.table from
+#'   `chainDashboard::summarise_codebook_categorical()`.
+#' @param group_col Grouping column name (for example `"split_group"` or
+#'   `"site_code"`).
+#' @param title Plot title.
+#' @param subtitle Denominator and missingness subtitle.
+#' @param x_label X-axis label (human-readable split variable name).
+#' @param scale `"percent"` or `"count"`.
+#' @return A `ggplot` object.
+#' @export
+#' @filename visualisations_and_flows
+plot_codebook_categorical_split <- function(by_group_dt,
+                                            group_col = "split_group",
+                                            title,
+                                            subtitle = NULL,
+                                            x_label = "Group",
+                                            scale = c("percent", "count")) {
+  scale <- match.arg(scale)
+  dt <- data.table::copy(data.table::as.data.table(by_group_dt))
+  # Keep the responses in the dictionary's own order, so every group's stack
+  # uses the same order and two groups can be compared segment by segment.
+  dt[, .grp := as.character(get(group_col))]
+  dt[, label := factor(label, levels = unique(label))]
+  # Total each group's answers, so the axis states how many answered records
+  # the group's percentages were worked out from.
+  totals <- dt[, .(.tot = sum(n)), by = .grp]
+  totals[, .grp_lbl := paste0(.grp, "\n(n=", format(.tot, big.mark = ","), ")")]
+  # Attach the group total to every response row, keeping all rows, so a group
+  # missing from the totals table still draws rather than dropping out.
+  dt <- merge(
+    dt,
+    totals[, .(.grp, .grp_lbl)],
+    by = ".grp",
+    all.x = TRUE,
+    sort = FALSE
+  )
+
+  # Take the bar length and axis title from the chosen scale. Percent shows a
+  # response's share within its own group; count shows the records instead.
+  y_col <- if (identical(scale, "percent")) "percent_answered" else "n"
+  y_lab <- if (identical(scale, "percent")) {
+    "Percent within group (%)"
+  } else {
+    "Records (n)"
+  }
+  dt[, .y_val := dt[[y_col]]]
+
+  ggplot2::ggplot(
+    dt,
+    ggplot2::aes(x = .grp_lbl, y = .y_val, fill = label)
+  ) +
+    ggplot2::geom_col(width = 0.65, alpha = 0.92) +
+    ggplot2::scale_fill_brewer(palette = "Dark2", name = "Response") +
+    ggplot2::labs(
+      title = title,
+      subtitle = subtitle,
+      x = x_label,
+      y = y_lab
+    ) +
+    chain_plot_theme() +
+    ggplot2::theme(
+      axis.text.x = x_axis_text_theme(totals$.grp_lbl),
+      legend.position = "bottom"
+    )
+}
+
+#' Plot overall prevalence of checkbox / multi-select options
+#'
+#' Draws a horizontal bar chart sorted by frequency with `% (n)` labels so
+#' non-mutually-exclusive options are read as shares of records rather than
+#' parts of 100%.
+#'
+#' @param overall_dt `overall` data.table from
+#'   `chainDashboard::summarise_codebook_checkbox()`.
+#' @param title Plot title.
+#' @param subtitle Denominator and selection subtitle.
+#' @param scale `"percent"` or `"count"`.
+#' @param max_items Maximum options shown (most frequent first).
+#' @return A `ggplot` object.
+#' @export
+#' @filename visualisations_and_flows
+plot_codebook_checkbox_overall <- function(overall_dt,
+                                           title,
+                                           subtitle = NULL,
+                                           scale = c("percent", "count"),
+                                           max_items = 20L) {
+  scale <- match.arg(scale)
+  dt <- data.table::copy(data.table::as.data.table(overall_dt))
+  # Rank options by how many records ticked them, so the busiest option sits
+  # at the top and a reader sees the common findings first.
+  data.table::setorder(dt, -n, item_label)
+  # Show only the most ticked options when there are many. The cap keeps the
+  # chart legible; the cut options are the rarest, not hidden errors.
+  if (nrow(dt) > max_items) {
+    dt <- dt[seq_len(max_items)]
+  }
+  dt[, item_label := factor(item_label, levels = rev(unique(item_label)))]
+  # Take the bar length and axis title from the chosen scale. Prevalence
+  # answers the share of records; count answers how many records ticked the
+  # option.
+  y_col <- if (identical(scale, "percent")) "percent_records" else "n"
+  y_lab <- if (identical(scale, "percent")) {
+    "Prevalence among records (%)"
+  } else {
+    "Records selecting option (n)"
+  }
+  dt[, .y_val := dt[[y_col]]]
+  # Print the count beside every bar as well as the length, because shares of
+  # records do not add to 100 percent when several options can be ticked.
+  dt[, .txt := if (identical(scale, "percent")) {
+    sprintf(
+      "%.1f%% (n=%s)",
+      percent_records,
+      format(n, big.mark = ",", trim = TRUE)
+    )
+  } else {
+    sprintf(
+      "%s (%.1f%%)",
+      format(n, big.mark = ",", trim = TRUE),
+      percent_records
+    )
+  }]
+
+  ggplot2::ggplot(dt, ggplot2::aes(x = item_label, y = .y_val)) +
+    ggplot2::geom_col(fill = "#176078", width = 0.68, alpha = 0.92) +
+    ggplot2::geom_text(
+      ggplot2::aes(label = .txt),
+      hjust = -0.1,
+      size = 3.6,
+      colour = "#0F2630"
+    ) +
+    ggplot2::coord_flip() +
+    ggplot2::scale_y_continuous(
+      expand = ggplot2::expansion(mult = c(0, 0.25))
+    ) +
+    ggplot2::labs(
+      title = title,
+      subtitle = subtitle,
+      x = NULL,
+      y = y_lab
+    ) +
+    chain_plot_theme()
+}
+
+#' Plot checkbox prevalence split by a grouping variable
+#'
+#' Uses a dodged bar chart when up to 6 options exist and switches to a
+#' labelled prevalence heatmap when more options exist, avoiding misleading
+#' 100%-stacked bars for multi-select checkboxes.
+#'
+#' @param by_group_dt `by_group` data.table from
+#'   `chainDashboard::summarise_codebook_checkbox()`.
+#' @param group_col Grouping column name (for example `"split_group"`).
+#' @param title Plot title.
+#' @param subtitle Denominator and selection subtitle.
+#' @param x_label Human-readable label for the split variable.
+#' @param scale `"percent"` or `"count"`.
+#' @param max_items Maximum top options displayed (ordered by total count).
+#' @return A `ggplot` object.
+#' @export
+#' @filename visualisations_and_flows
+plot_codebook_checkbox_split <- function(by_group_dt,
+                                         group_col = "split_group",
+                                         title,
+                                         subtitle = NULL,
+                                         x_label = "Group",
+                                         scale = c("percent", "count"),
+                                         max_items = 15L) {
+  scale <- match.arg(scale)
+  dt <- data.table::copy(data.table::as.data.table(by_group_dt))
+  dt[, .grp := as.character(get(group_col))]
+  # Rank options by how many records ticked them across all groups, so the same
+  # options appear in every group and a group is never left with a short list.
+  top_items <- dt[, .(tot = sum(n)), by = item_label][order(-tot, item_label)]
+  # Keep the busiest options only. The cap keeps both layouts legible, and the
+  # options dropped are the rarest rather than missing answers.
+  if (nrow(top_items) > max_items) {
+    top_items <- top_items[seq_len(max_items)]
+  }
+  dt <- dt[item_label %in% top_items$item_label]
+  # Take the bar length or tile value from the chosen scale. Percent shows the
+  # share of the group's answered records; count shows the records instead.
+  y_col <- if (identical(scale, "percent")) "percent_records" else "n"
+  dt[, .y_val := dt[[y_col]]]
+
+  # Draw side-by-side bars when at most 6 options remain, so a reader can
+  # compare each option across groups by eye.
+  if (nrow(top_items) <= 6L) {
+    dt[, item_label := factor(item_label, levels = top_items$item_label)]
+    y_lab <- if (identical(scale, "percent")) {
+      "Prevalence within group (%)"
+    } else {
+      "Records (n)"
+    }
+    return(
+      ggplot2::ggplot(
+        dt,
+        ggplot2::aes(x = .grp, y = .y_val, fill = item_label)
+      ) +
+        ggplot2::geom_col(
+          position = ggplot2::position_dodge(width = 0.78),
+          width = 0.7,
+          alpha = 0.92
+        ) +
+        ggplot2::scale_fill_brewer(palette = "Dark2", name = "Option") +
+        ggplot2::labs(
+          title = title,
+          subtitle = subtitle,
+          x = x_label,
+          y = y_lab
+        ) +
+        chain_plot_theme() +
+        ggplot2::theme(
+          axis.text.x = x_axis_text_theme(dt$.grp),
+          legend.position = "bottom"
+        )
+    )
+  }
+
+  # Heatmap keeps 7 to 15 options across groups compact and legible.
+  dt[, item_label := factor(item_label, levels = rev(top_items$item_label))]
+  # Print the value inside each tile, because a colour alone cannot be read to
+  # a number and a reader needs the share, not just a shade.
+  dt[, .tile_lbl := if (identical(scale, "percent")) {
+    sprintf("%.1f%%", percent_records)
+  } else {
+    format(n, big.mark = ",", trim = TRUE)
+  }]
+  fill_lab <- if (identical(scale, "percent")) "Prevalence (%)" else "Records"
+  mid_val <- stats::median(dt$.y_val, na.rm = TRUE)
+  # Print dark text on light tiles and white text on dark tiles, so a label
+  # stays readable at both ends of the colour scale.
+  dt[, .txt_col := ifelse(
+    .y_val > mid_val * 1.35 & .y_val > 35, "#FFFFFF", "#0F2630"
+  )]
+
+  ggplot2::ggplot(dt, ggplot2::aes(x = .grp, y = item_label, fill = .y_val)) +
+    ggplot2::geom_tile(colour = "white", linewidth = 0.6) +
+    ggplot2::geom_text(
+      ggplot2::aes(label = .tile_lbl, colour = .txt_col),
+      size = 3.4,
+      show.legend = FALSE
+    ) +
+    ggplot2::scale_colour_identity() +
+    ggplot2::scale_fill_gradient(
+      low = "#EBF5F8",
+      high = "#176078",
+      name = fill_lab
+    ) +
+    ggplot2::labs(
+      title = title,
+      subtitle = subtitle,
+      x = x_label,
+      y = NULL
+    ) +
+    chain_plot_theme() +
+    ggplot2::theme(
+      axis.text.x = x_axis_text_theme(dt$.grp),
+      panel.grid.major = ggplot2::element_blank()
+    )
+}
+
+#' Plot top multi-option checkbox combinations
+#'
+#' Shows the most common exact option sets selected together (for example
+#' combination antibiotic regimens or co-occurring diagnoses).
+#'
+#' @param comb_dt `combinations` data.table from
+#'   `chainDashboard::summarise_codebook_checkbox()`.
+#' @param title Plot title.
+#' @param subtitle Denominator and scope subtitle.
+#' @return A `ggplot` object.
+#' @export
+#' @filename visualisations_and_flows
+plot_codebook_checkbox_combinations <- function(comb_dt,
+                                                title,
+                                                subtitle = NULL) {
+  dt <- data.table::copy(data.table::as.data.table(comb_dt))
+  # Shorten a long option set to fit the axis, keeping its first 45 characters
+  # so a reader can still recognise which set it is.
+  dt[, .lbl := ifelse(
+    nchar(combination) > 48L,
+    paste0(substr(combination, 1L, 45L), "..."),
+    combination
+  )]
+  # Keep the combinations in the order the summary ranked them, flipped so the
+  # most common set sits at the top.
+  dt[, .lbl := factor(.lbl, levels = rev(unique(.lbl)))]
+  # Print the share with its record count beside every bar, because a set
+  # ticked by two records should not look as firm as one ticked by two hundred.
+  dt[, .txt := sprintf(
+    "%.1f%% (n=%s)",
+    percent_records,
+    format(n, big.mark = ",", trim = TRUE)
+  )]
+
+  ggplot2::ggplot(dt, ggplot2::aes(x = .lbl, y = percent_records)) +
+    ggplot2::geom_col(fill = "#2B6F84", width = 0.68, alpha = 0.92) +
+    ggplot2::geom_text(
+      ggplot2::aes(label = .txt),
+      hjust = -0.1,
+      size = 3.5,
+      colour = "#0F2630"
+    ) +
+    ggplot2::coord_flip() +
+    ggplot2::scale_y_continuous(
+      expand = ggplot2::expansion(mult = c(0, 0.28))
+    ) +
+    ggplot2::labs(
+      title = title,
+      subtitle = subtitle,
+      x = NULL,
+      y = "Records with combination (%)"
+    ) +
+    chain_plot_theme()
+}
+
+#' Return an explicit unavailable visualisation result
+#'
+#' @param rule_id Rule identifier.
+#' @param message Safe explanation for the card.
+#' @return A `plot_spec` with an empty value and an empty-state chart.
+#' @export
+#' @filename visualisations_and_flows
+unavailable_visualisation <- function(rule_id, message) {
+  rule_result(
+    kind = "plot_spec",
+    value = data.table::data.table(),
+    rule_id = rule_id,
+    plot_type = "empty",
+    chart = ggplot2::ggplot() +
+      ggplot2::annotate("text", x = 0, y = 0, label = message) +
+      ggplot2::theme_void(),
+    message = message
+  )
+}
+
+#' Draw grouped birth-weight band bar chart by site
+#'
+#' @param bands Output of `chainDashboard::summarise_selected_birth_weight_bands()`.
+#' @param angle X-axis label angle.
+#' @param y_label Y-axis title.
+#' @return A ggplot object.
+#' @export
+#' @filename visualisations_and_flows
+birth_weight_selected_chart <- function(bands,
+                                        angle = NULL,
+                                        y_label = "Admissions with a valid weight") {
+  bands <- data.table::as.data.table(bands)
+  if (!nrow(bands)) {
+    return(
+      ggplot2::ggplot() +
+        ggplot2::annotate(
+          "text", x = 0, y = 0,
+          label = "No valid birth weights match these filters."
+        ) +
+        ggplot2::theme_void()
+    )
+  }
+
+  # Half-kilogram labels sort alphabetically with the lightest babies last.
+  # Order the axis only, leaving the table used for downloads unchanged.
+  if (is.character(bands$weight_band)) {
+    bands <- data.table::copy(bands)
+    levels <- sort(unique(bands$weight_band))
+    levels <- c(levels[startsWith(levels, "Under")],
+                levels[!startsWith(levels, "Under")])
+    bands[, weight_band := factor(weight_band, levels = levels)]
+  }
+
+  x_text <- if (is.null(angle)) {
+    x_axis_text_theme(bands$weight_band)
+  } else {
+    ggplot2::element_text(angle = angle, hjust = if (angle > 0) 1 else 0.5)
+  }
+
+  ggplot2::ggplot(
+    bands,
+    ggplot2::aes(x = weight_band, y = admission_n, fill = site_code)
+  ) +
+    ggplot2::geom_col(position = "dodge", width = 0.8) +
+    ggplot2::labs(
+      x = "Birth-weight band",
+      y = y_label,
+      fill = "Site"
+    ) +
+    chain_plot_theme() +
+    ggplot2::theme(axis.text.x = x_text)
+}
+
+#' Recalculate admission-profile and birth-weight band cards from selected rows
+#'
+#' @param rule Compiled card rule.
+#' @param rows Release rows after site filter.
+#' @param filters Effective dashboard filters.
+#' @param band_style Either `"half_kg"` or `"who"`.
+#' @param require_columns Logical; when `TRUE`, fail fast if required admission
+#'   columns are missing.
+#' @return A `chain_rule_result`, or `NULL` when not applicable.
+#' @export
+#' @filename visualisations_and_flows
+summarise_profile_card <- function(rule,
+                                   rows,
+                                   filters,
+                                   band_style = "half_kg",
+                                   require_columns = FALSE) {
+  # Stop on any other card so this builder answers only the admission profile
+  # and birth-weight band cards.
+  # Return nothing for a card this builder does not draw, so the caller can
+  # try its next renderer instead of showing an empty chart.
+  card_type <- rule$card_type
+  if (is.null(card_type) || !card_type %in% c(
+    "admission_profile", "birth_weight_bands"
+  )) {
+    return(NULL)
+  }
+
+  # Stop and name the missing fields when a study requires the profile
+  # columns. Naming them lets a data manager see which field the release
+  # dropped, instead of reading a summary that silently omitted it.
+  if (isTRUE(require_columns)) {
+    required <- c(
+      "admission_id", "site_code", "date_enrol", "birth_weight_g",
+      "birth_weight_state", "gest_age_weeks", "gest_age_state",
+      "sex_state", "place_state"
+    )
+    missing_fields <- setdiff(required, names(rows))
+    if (length(missing_fields)) {
+      stop(
+        "The admission-level table is missing: ",
+        paste(missing_fields, collapse = ", "),
+        call. = FALSE
+      )
+    }
+  }
+
+  # Keep admissions whose enrolment date falls on or inside both ends of the
+  # reader's date range. An admission with a blank enrolment date is dropped,
+  # so the bands and the profile count only admissions inside the window.
+  # Read the enrolment date once for the whole card, so every panel uses the
+  # same date field and the same conversion.
+  dates <- as.Date(rows$date_enrol)
+  rows <- rows[
+    !is.na(dates) & dates >= filters$dates[[1L]] &
+      dates <= filters$dates[[2L]]
+  ]
+
+  # Count each admission once in its birth-weight band, so a site's bars add up
+  # to the admissions it enrolled in the window rather than to answers.
+  if (identical(card_type, "birth_weight_bands")) {
+    bands <- summarise_selected_birth_weight_bands(
+      rows, band_style = band_style
+    )
+    return(rule_result(
+      kind = "plot_spec",
+      value = bands,
+      rule_id = rule$id,
+      plot_type = "category",
+      chart = birth_weight_selected_chart(
+        bands,
+        y_label = if (identical(band_style, "who")) {
+          "Admissions"
+        } else {
+          "Admissions with a valid weight"
+        }
+      )
+    ))
+  }
+
+  # Keep one row per admission in the profile table. Admissions already
+  # dropped by the date window above stay out, so the profile counts match the
+  # bands built from the same rows.
+  profile <- summarise_selected_profile(rows)
+  # Show only the columns the card declares, so the reader sees the agreed
+  # profile shape and any helper column stays out of the download.
+  cols <- intersect(rule$return_fields, names(profile))
+  rule_result(
+    kind = "table",
+    value = profile[, cols, with = FALSE],
+    rule_id = rule$id
+  )
+}
+
+#' Resolve measure metadata for admission histogram and boxplot cards
+#'
+#' @param rule Compiled card rule.
+#' @return A list with `value`, `state`, and `label`, or `NULL`.
+#' @export
+#' @filename visualisations_and_flows
+visualisation_measure <- function(rule) {
+  # Map each card measure to its raw release field and companion state field.
+  # The state field records whether the answer is valid, unknown or blank, so
+  # the charts can tell a real value from a recorded non-answer.
+  measures <- list(
+    birth_weight = c("birth_weight_g", "birth_weight_state"),
+    gestation = c("gest_age_weeks", "gest_age_state"),
+    weight_adm = c("weight_adm_g", ""),
+    temp_adm = c("temp_adm", ""),
+    pulse_rate_adm = c("pulse_rate_adm", ""),
+    resp_rate_adm = c("resp_rate_adm", ""),
+    oxygen_saturation_adm = c("oxygen_saturation_adm", "")
+  )
+  # Keep the reader-facing label used on the form, so the chart axis names the
+  # measure the way the study team recognises it.
+  measure_labels <- c(
+    birth_weight = "Birth weight (g)",
+    gestation = "Gestational age (weeks)",
+    weight_adm = "Admission weight (g)",
+    temp_adm = "Temperature",
+    pulse_rate_adm = "Pulse rate",
+    resp_rate_adm = "Respiratory rate",
+    oxygen_saturation_adm = "Oxygen saturation (%)"
+  )
+  # Refuse a measure the card does not declare, so a mistyped measure name
+  # cannot plot an unrelated field.
+  measure <- rule$measure
+  if (is.null(measure) || !measure %in% names(measures)) {
+    return(NULL)
+  }
+  # Drop the state field for measures that have none, such as admission
+  # temperature, so the charts below do not look for a field that is absent.
+  state <- measures[[measure]][[2L]]
+  list(
+    value = measures[[measure]][[1L]],
+    state = if (length(state) && nzchar(state)) state else NULL,
+    label = measure_labels[[measure]] %||% measure
+  )
+}
+
+#' Build a histogram of one admission measurement
+#'
+#' @param rule Compiled card rule.
+#' @param rows Filtered admission-level rows.
+#' @param bins Histogram bin count.
+#' @return A `plot_spec` result.
+#' @export
+#' @filename visualisations_and_flows
+visualisation_histogram <- function(rule, rows, bins = 12L) {
+  # Report the measure as not released when the card names a measure this
+  # release does not carry, so the reader sees a reason rather than no chart.
+  measure <- visualisation_measure(rule)
+  if (is.null(measure) || !measure$value %in% names(rows)) {
+    return(unavailable_visualisation(rule$id, "This measure is not released."))
+  }
+  # Split answers into valid, unknown and blank so the chart draws only valid
+  # values while the subtitle still reports how many admissions had no usable
+  # answer.
+  states <- measure_states(rows, measure$value, measure$state)
+
+  # Keep one row per admission with its site and raw value, defaulting the
+  # state to reported when the field has no state companion.
+  observations <- data.table::data.table(
+    site_code = rows$site_code,
+    measurement = measure$label,
+    measurement_value = suppressWarnings(as.numeric(rows[[measure$value]])),
+    measurement_state = if (!is.null(measure$state) &&
+        measure$state %in% names(rows)) {
+      as.character(rows[[measure$state]])
+    } else {
+      "reported"
+    }
+  )
+  # Drop admissions with no numeric value, so the histogram counts admissions
+  # that hold a value rather than every admission in the window.
+  observations <- observations[!is.na(measurement_value)]
+  value <- observations[, .(
+    plotted_n = .N
+  ), by = .(site_code, measurement, measurement_state)]
+
+  # Draw the distribution of valid values. When none are valid, say so plainly
+  # because an empty histogram would read as zero admissions enrolled.
+  chart <- if (!length(states$valid)) {
+    ggplot2::ggplot() +
+      ggplot2::annotate(
+        "text", x = 0, y = 0,
+        label = "No valid measurement matches these filters."
+      ) +
+      ggplot2::theme_void()
+  } else {
+    ggplot2::ggplot(
+      data.frame(value = states$valid),
+      ggplot2::aes(x = .data$value)
+    ) +
+      ggplot2::geom_histogram(bins = bins, fill = "#176078") +
+      ggplot2::labs(
+        x = measure$label,
+        y = "Admissions with a valid value",
+        subtitle = paste(
+          "Plotted", states$valid_n, "of", nrow(rows), "selected admissions",
+          "| unknown", states$unknown_n,
+          "| blank", states$missing_n
+        )
+      ) +
+      chain_plot_theme()
+  }
+
+  rule_result(
+    kind = "plot_spec",
+    value = value,
+    rule_id = rule$id,
+    plot_type = "histogram",
+    chart = chart
+  )
+}
+
+#' Build a box plot of one admission measurement by site
+#'
+#' @param rule Compiled card rule.
+#' @param rows Filtered admission-level rows.
+#' @return A `plot_spec` result.
+#' @export
+#' @filename visualisations_and_flows
+visualisation_boxplot <- function(rule, rows) {
+  # Report the measure as not released when the card names a measure this
+  # release does not carry, so the reader sees a reason rather than no chart.
+  measure <- visualisation_measure(rule)
+  if (is.null(measure) || !measure$value %in% names(rows)) {
+    return(unavailable_visualisation(rule$id, "This measure is not released."))
+  }
+  # Keep only admissions with a valid value. When the field has a state
+  # companion, that state decides validity, so an explicit unknown answer is
+  # excluded even where it carries a number.
+  valid <- rows[!is.na(rows[[measure$value]])]
+  if (!is.null(measure$state) && measure$state %in% names(rows)) {
+    valid <- rows[rows[[measure$state]] == "valid"]
+  }
+
+  # Count one row per admission in each site, so each box states how many
+  # admissions it drew and a site with no valid value shows no box.
+  value <- data.table::data.table(
+    site_code = valid$site_code,
+    measurement = measure$label
+  )[, .(plotted_n = .N), by = .(site_code, measurement)]
+
+  # Say no valid measurement matches the filters rather than drawing an empty
+  # axis, because a blank box plot would read as zero admissions enrolled.
+  chart <- if (!nrow(valid)) {
+    ggplot2::ggplot() +
+      ggplot2::annotate(
+        "text", x = 0, y = 0,
+        label = "No valid measurement matches these filters."
+      ) +
+      ggplot2::theme_void()
+  } else {
+    ggplot2::ggplot(
+      data.frame(
+        site = valid$site_code,
+        value = as.numeric(valid[[measure$value]])
+      ),
+      ggplot2::aes(x = .data$site, y = .data$value)
+    ) +
+      ggplot2::geom_boxplot(fill = "#b0d3dc") +
+      ggplot2::labs(x = NULL, y = measure$label) +
+      chain_plot_theme()
+  }
+
+  rule_result(
+    kind = "plot_spec",
+    value = value,
+    rule_id = rule$id,
+    plot_type = "boxplot",
+    chart = chart
+  )
+}
+
+#' Build a two-measure scatter plot from admissions with both values valid
+#'
+#' @param rule Compiled card rule naming `x_measure` and `y_measure`.
+#' @param rows Filtered admission-level rows.
+#' @return A `plot_spec` result.
+#' @export
+#' @filename visualisations_and_flows
+visualisation_scatter <- function(rule, rows) {
+  # Map the two measures the card can compare and the labels their axes show,
+  # so a reader sees form wording rather than raw field names.
+  measures <- list(
+    birth_weight = "birth_weight_g",
+    gestation = "gest_age_weeks",
+    weight_adm = "weight_adm_g"
+  )
+  labels <- c(
+    birth_weight = "Birth weight (g)",
+    gestation = "Gestational age (weeks)",
+    weight_adm = "Admission weight (g)"
+  )
+  # Refuse a comparison the card does not declare, so a mistyped measure name
+  # cannot plot an unrelated pair of fields.
+  x_measure <- rule$x_measure
+  y_measure <- rule$y_measure
+  if (is.null(x_measure) || is.null(y_measure) ||
+      !x_measure %in% names(measures) || !y_measure %in% names(measures)) {
+    return(unavailable_visualisation(rule$id, "This comparison is not released."))
+  }
+  x_field <- measures[[x_measure]]
+  y_field <- measures[[y_measure]]
+  # Report the comparison as not released when either field is missing from
+  # the release, so the reader sees a reason rather than no chart.
+  if (!all(c(x_field, y_field) %in% names(rows))) {
+    return(unavailable_visualisation(rule$id, "This comparison is not released."))
+  }
+
+  # Keep only admissions that hold both values. An admission with one value
+  # blank cannot sit on the chart, so it drops out of both axes rather than
+  # being plotted at a made-up point.
+  plot_rows <- rows[!is.na(rows[[x_field]]) & !is.na(rows[[y_field]])]
+  value <- data.table::data.table(
+    site_code = plot_rows$site_code,
+    measurement = paste(labels[[x_measure]], "against", labels[[y_measure]])
+  )[, .(plotted_n = .N), by = .(site_code, measurement)]
+
+  # Say no admission holds both values rather than drawing an empty axis,
+  # because a blank scatter would read as zero admissions enrolled.
+  chart <- if (!nrow(plot_rows)) {
+    ggplot2::ggplot() +
+      ggplot2::annotate(
+        "text", x = 0, y = 0,
+        label = "No admission has both measurements valid."
+      ) +
+      ggplot2::theme_void()
+  } else {
+    ggplot2::ggplot(
+      as.data.frame(plot_rows),
+      ggplot2::aes(x = .data[[x_field]], y = .data[[y_field]])
+    ) +
+      ggplot2::geom_point(colour = "#176078", alpha = 0.7, size = 2) +
+      ggplot2::labs(x = labels[[x_measure]], y = labels[[y_measure]]) +
+      chain_plot_theme()
+  }
+
+  rule_result(
+    kind = "plot_spec",
+    value = value,
+    rule_id = rule$id,
+    plot_type = "scatter",
+    chart = chart
+  )
+}
+
+#' Summarise one yes/no clinical sign card
+#'
+#' @param rule Compiled card rule.
+#' @param rows Filtered admission-level rows.
+#' @return A `table` result.
+#' @export
+#' @filename visualisations_and_flows
+visualisation_signs <- function(rule, rows) {
+  sign <- rule$sign
+  if (is.null(sign) || !sign %in% names(rows)) {
+    return(unavailable_visualisation(rule$id, "This sign is not released."))
+  }
+  summary_dt <- summarise_clinical_sign(rows, sign)
+  rule_result(
+    kind = "table",
+    value = summary_dt,
+    rule_id = rule$id
+  )
+}
+
+#' Summarise one categorical characteristic card
+#'
+#' @param rule Compiled card rule.
+#' @param rows Filtered admission-level rows.
+#' @param missing_label Label used for missing/blank entries.
+#' @return A `table` result.
+#' @export
+#' @filename visualisations_and_flows
+visualisation_categories <- function(rule, rows, missing_label = "missing") {
+  variable <- rule$category
+  if (is.null(variable) || !variable %in% names(rows)) {
+    return(unavailable_visualisation(rule$id, "This measure is not released."))
+  }
+  summary_dt <- summarise_categorical_column(
+    rows, variable, missing_label = missing_label
+  )
+  rule_result(
+    kind = "table",
+    value = summary_dt,
+    rule_id = rule$id
+  )
+}
+
+#' Dispatch admission-level visualisation cards
+#'
+#' @param rule Compiled card rule.
+#' @param rows Site-filtered admission-level rows.
+#' @param filters Effective dashboard filters.
+#' @param bins Histogram bin count.
+#' @param missing_label Label used for missing categorical entries.
+#' @return A `chain_rule_result`, or `NULL` when not applicable.
+#' @export
+#' @filename visualisations_and_flows
+summarise_visualisation_card <- function(rule,
+                                         rows,
+                                         filters,
+                                         bins = 12L,
+                                         missing_label = "missing") {
+  card_type <- rule$card_type
+  if (is.null(card_type) || !card_type %in% c(
+    "histogram", "boxplot", "scatter", "sign_summary", "category_summary"
+  )) {
+    return(NULL)
+  }
+
+  dates <- as.Date(rows$date_enrol)
+  rows <- rows[
+    !is.na(dates) & dates >= filters$dates[[1L]] &
+      dates <= filters$dates[[2L]]
+  ]
+
+  switch(
+    card_type,
+    histogram = visualisation_histogram(rule, rows, bins = bins),
+    boxplot = visualisation_boxplot(rule, rows),
+    scatter = visualisation_scatter(rule, rows),
+    sign_summary = visualisation_signs(rule, rows),
+    category_summary = visualisation_categories(
+      rule, rows, missing_label = missing_label
+    )
+  )
+}
+
+#' Escape XML/SVG text safely
+#' @param x Character vector.
+#' @return XML-escaped character vector.
+#' @export
+#' @filename visualisations_and_flows
+escape_svg_text <- function(x) {
+  x <- as.character(x)
+  x <- gsub("&", "&amp;", x, fixed = TRUE)
+  x <- gsub("<", "&lt;", x, fixed = TRUE)
+  x <- gsub(">", "&gt;", x, fixed = TRUE)
+  x <- gsub("\"", "&quot;", x, fixed = TRUE)
+  x
+}
+
+#' Format stage box lines from node counts
+#' @param nodes Named character vector of display labels -> node IDs.
+#' @param counts Named integer vector of node IDs -> counts.
+#' @return Character vector of formatted lines.
+#' @export
+#' @filename visualisations_and_flows
+format_flow_box_lines <- function(nodes, counts) {
+  vals <- unname(counts[nodes])
+  lbls <- ifelse(
+    is.na(vals),
+    "unavailable",
+    format(vals, big.mark = ",", trim = TRUE)
+  )
+  nms <- names(nodes)
+  if (is.null(nms)) nms <- rep("", length(nodes))
+  ifelse(nzchar(nms), paste0(nms, ": ", lbls), as.character(nodes))
+}
+
+#' Build an exact Mermaid `flowchart TD` definition from CONSORT stages
+#'
+#' @param stages Ordered list of stages from `study_flow_stages()`.
+#' @param counts Named integer vector of node counts.
+#' @return Single character string containing valid Mermaid `flowchart TD`.
+#' @export
+#' @filename visualisations_and_flows
+build_consort_flow_mermaid <- function(stages, counts) {
+  lines <- c(
+    "flowchart TD",
+    "  classDef primary fill:#e8f5f3,stroke:#0d5c63,stroke-width:2px,color:#0b2e33,font-weight:bold;",
+    "  classDef leftBranch fill:#fdf2f2,stroke:#b83a2d,stroke-width:1.4px,color:#5a1d17;",
+    "  classDef rightBranch fill:#f4f7f9,stroke:#4a6070,stroke-width:1.4px,color:#243542;"
+  )
+
+  # Write one node per box and then the connectors. Each stage's centre box
+  # is the anchor, so a branch box hangs off the previous stage's centre.
+  for (i in seq_along(stages)) {
+    st <- stages[[i]]
+    for (pos in names(st)) {
+      nid <- paste0("S", i, "_", pos)
+      txt <- paste(format_flow_box_lines(st[[pos]], counts), collapse = "<br/>")
+      txt <- gsub("\"", "'", txt, fixed = TRUE)
+      cls <- if (pos == "centre") "primary" else if (pos == "left") "leftBranch" else "rightBranch"
+      lines <- c(lines, sprintf("  %s[\"%s\"]:::%s", nid, txt, cls))
+    }
+    # Use a muted dotted arrow from the fourth stage onward, so the later
+    # stages read as a continuation rather than as further primary steps. The
+    # study reason for the cut-off at stage four is not recorded here.
+    if (i > 1L) {
+      prev_id <- paste0("S", i - 1L, "_centre")
+      arrow <- if (i > 3L) "-.->" else "-->"
+      for (pos in names(st)) {
+        cur_id <- paste0("S", i, "_", pos)
+        lines <- c(lines, sprintf("  %s %s %s", prev_id, arrow, cur_id))
+      }
+    }
+  }
+  paste(lines, collapse = "\n")
+}
+
+#' Build a crisp inline SVG CONSORT flowchart from stage definitions and counts
+#'
+#' @param stages Ordered list of stages from `study_flow_stages()`.
+#' @param counts Named integer vector of node counts.
+#' @param subtitle Optional header subtitle string.
+#' @param id_prefix Optional stable identifier used in the element IDs. Pass
+#'   the card or view ID so redrawn diagrams do not reuse another card's
+#'   gradient and shadow definitions. When absent, a random suffix is used.
+#' @return HTML string containing a responsive `<svg>` element.
+#' @export
+#' @filename visualisations_and_flows
+build_consort_flow_svg <- function(stages, counts, subtitle = NULL,
+                                   id_prefix = NULL) {
+  uid <- if (!is.null(id_prefix) && nzchar(id_prefix)) {
+    gsub("[^A-Za-z0-9_-]", "", as.character(id_prefix)[[1L]])
+  } else {
+    paste0("f", sprintf("%06d", sample.int(999999L, 1L)))
+  }
+  arrow_solid_id <- paste0(uid, "-arrow-solid")
+  arrow_muted_id <- paste0(uid, "-arrow-muted")
+  shadow_id <- paste0(uid, "-shadow")
+
+  svg_w <- 1040
+  col_x <- c(left = 180, centre = 520, right = 860)
+  box_w_single <- 420
+  box_w_multi <- 300
+  line_h <- 20
+  pad_y <- 14
+  gap_y <- 34
+
+  # Precompute wrapped lines and row heights.
+  rows <- lapply(stages, function(st) {
+    lapply(st, function(nodes) format_flow_box_lines(nodes, counts))
+  })
+  row_h <- vapply(rows, function(r) {
+    max_lines <- max(lengths(r))
+    max(48, max_lines * line_h + 2 * pad_y)
+  }, numeric(1))
+
+  top_offset <- if (!is.null(subtitle) && nzchar(subtitle)) 44 else 18
+  y_tops <- numeric(length(rows))
+  cur_y <- top_offset
+  for (i in seq_along(rows)) {
+    y_tops[[i]] <- cur_y
+    cur_y <- cur_y + row_h[[i]] + gap_y
+  }
+  svg_h <- cur_y - gap_y + 20
+
+  parts <- c(
+    sprintf(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" style="width:100%%;max-width:1040px;height:auto;display:block;margin:0 auto;font-family:Inter,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;">',
+      svg_w, round(svg_h)
+    ),
+    "<defs>",
+    sprintf('  <marker id="%s" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#0d5c63"/></marker>', arrow_solid_id),
+    sprintf('  <marker id="%s" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4a6070"/></marker>', arrow_muted_id),
+    sprintf('  <filter id="%s" x="-4%%" y="-6%%" width="108%%" height="116%%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0f2937" flood-opacity="0.08"/></filter>', shadow_id),
+    "</defs>"
+  )
+
+  if (!is.null(subtitle) && nzchar(subtitle)) {
+    parts <- c(parts, sprintf(
+      '<text x="%d" y="24" text-anchor="middle" font-size="13.5" font-weight="500" fill="#3b5263">%s</text>',
+      svg_w / 2, escape_svg_text(subtitle)
+    ))
+  }
+
+  for (i in seq_along(rows)) {
+    r <- rows[[i]]
+    h <- row_h[[i]]
+    y0 <- y_tops[[i]]
+
+    # Connectors from previous stage's centre box.
+    if (i > 1L) {
+      prev_bottom <- y_tops[[i - 1L]] + row_h[[i - 1L]]
+      junc_y <- (prev_bottom + y0) / 2
+      is_dashed <- i > 3L
+      dash_attr <- if (is_dashed) ' stroke-dasharray="6,4"' else ""
+      spine_col <- if (is_dashed) "#4a6070" else "#0d5c63"
+      marker <- if (is_dashed) sprintf("url(#%s)", arrow_muted_id) else sprintf("url(#%s)", arrow_solid_id)
+
+      parts <- c(parts, sprintf(
+        '<line x1="520" y1="%.1f" x2="520" y2="%.1f" stroke="%s" stroke-width="1.8"%s/>',
+        prev_bottom, junc_y, spine_col, dash_attr
+      ))
+      for (pos in names(r)) {
+        tx <- col_x[[pos]]
+        if (pos == "centre") {
+          parts <- c(parts, sprintf(
+            '<line x1="520" y1="%.1f" x2="520" y2="%.1f" stroke="%s" stroke-width="1.8"%s marker-end="%s"/>',
+            junc_y, y0 - 2, spine_col, dash_attr, marker
+          ))
+        } else {
+          parts <- c(parts, sprintf(
+            '<polyline points="520,%.1f %.1f,%.1f %.1f,%.1f" fill="none" stroke="#6b7f8e" stroke-width="1.4" marker-end="url(#%s)"/>',
+            junc_y, tx, junc_y, tx, y0 - 2, arrow_muted_id
+          ))
+        }
+      }
+    }
+
+    # Draw boxes for this stage.
+    for (pos in names(r)) {
+      cx <- col_x[[pos]]
+      bw <- if (length(r) == 1L) box_w_single else box_w_multi
+      bx <- cx - bw / 2
+      is_main <- pos == "centre"
+
+      fill <- if (is_main) "#e8f5f3" else if (pos == "left") "#fdf3f2" else "#f4f7f9"
+      stroke <- if (is_main) "#0d5c63" else if (pos == "left") "#b83a2d" else "#5c7282"
+      sw <- if (is_main) "2" else "1.3"
+      txt_col <- if (is_main) "#0b2e33" else if (pos == "left") "#5a1d17" else "#243542"
+
+      parts <- c(parts, sprintf(
+        '<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="7" ry="7" fill="%s" stroke="%s" stroke-width="%s" filter="url(#%s)"/>',
+        bx, y0, bw, h, fill, stroke, sw, shadow_id
+      ))
+
+      box_lines <- r[[pos]]
+      n_l <- length(box_lines)
+      start_y <- y0 + (h - (n_l - 1L) * line_h) / 2 + 4.5
+      for (k in seq_along(box_lines)) {
+        ly <- start_y + (k - 1L) * line_h
+        fw <- if (is_main && k == 1L) "700" else if (is_main) "600" else "500"
+        fs <- if (is_main && k == 1L) "13.5" else "12.5"
+        parts <- c(parts, sprintf(
+          '<text x="%.1f" y="%.1f" text-anchor="middle" font-size="%s" font-weight="%s" fill="%s">%s</text>',
+          cx, ly, fs, fw, txt_col, escape_svg_text(box_lines[[k]])
+        ))
+      }
+    }
+  }
+
+  parts <- c(parts, "</svg>")
+  paste(parts, collapse = "\n")
+}
+
+#' Register study-defined flow diagrams on the Home page
+#'
+#' @param metadata Compiled catalogue.
+#' @param flows Named list of titles, sources, notes and layout settings.
+#' @return Manifest with a rule and HTML plot for each flow.
+#' @export
+#' @filename visualisations_and_flows
+add_study_flow_views <- function(metadata, flows) {
+  for (id in names(flows)) {
+    view <- flows[[id]]
+    component_id <- paste0(id, "_card")
+    # Register the flow as a rule that returns node counts, so the diagram is
+    # filtered and traced like every other card on the page.
+    metadata$rules[[id]] <- list(
+      id = id,
+      type = "summary",
+      dataset = view$dataset,
+      site_field = "site_code",
+      return_fields = c("node", "count"),
+      card_type = "study_flow",
+      cohort = view$cohort
+    )
+    component <- list(
+      id = component_id,
+      type = "plot",
+      html_diagram = TRUE,
+      rule_id = id,
+      title = view$title,
+      height = view$height,
+      note = view$note
+    )
+    # Put each flow on Home in the order the study declares, so the reader
+    # follows the participant pathway from one diagram to the next.
+    metadata$views[[id]] <- list(
+      id = id,
+      title = view$title,
+      navigation_group = "",
+      navigation_page = "Home",
+      navigation_label = view$title,
+      navigation_order = view$order,
+      headline = FALSE,
+      components = stats::setNames(list(component), component_id)
+    )
+  }
+
+  metadata
+}
+
+#' Evaluate the draft setup preview with the same dashboard engine live apps use
+#'
+#' Uses `chainDashboard::read_study_rules_csv()` and
+#' `chainDashboard::preview_study_rules()` plus the shared enrolment curve
+#' renderer so the preview cannot diverge from the live dashboard.
+#'
+#' @param draft_dir Existing draft directory.
+#' @param preview_release_dir Prepared preview release directory.
+#' @param sites Site scope (`"all"` or character vector).
+#' @param dates Optional length-2 `Date` filter vector.
+#' @return A list with `training_only`, `banner`, `release_id`, `headline_n`,
+#'   `daily`, `weekly`, `undated`, `curve_plot`, and `preview_results`.
+#' @export
+#' @filename visualisations_and_flows
+build_setup_preview_dashboard <- function(draft_dir,
+                                          preview_release_dir,
+                                          sites = "all",
+                                          dates = NULL) {
+  def <- chainDataPrep::read_study_definition(draft_dir)
+  mod <- def$modules$track_enrolment
+  release <- chainDataPrep::read_release(preview_release_dir, sites = sites)
+  review_rds <- file.path(draft_dir, "config", "active_review.rds")
+  site_arg <- if (identical(sites, "all")) NULL else as.character(sites)
+  preview <- if (file.exists(review_rds)) {
+    tryCatch(
+      preview_study_rules(
+        review = readRDS(review_rds),
+        authorised_snapshot = release,
+        sites = site_arg,
+        dates = dates
+      ),
+      error = function(err) list(unavailable_note = conditionMessage(err))
+    )
+  } else {
+    NULL
+  }
+
+  # E2: keep all authorised daily rows for the weekly calculation so the weekly
+  # date policy is applied once inside chainDashboard instead of pre-dropping
+  # days that belong to a selected whole week.
+  all_daily <- data.table::as.data.table(
+    release$tables$neonatal_enrolment_by_site_day
+  )
+  daily <- data.table::copy(all_daily)
+  if (!is.null(dates) && length(dates) == 2L && !anyNA(dates) && nrow(daily)) {
+    daily <- daily[date_enrol >= as.Date(dates[[1L]]) &
+                     date_enrol <= as.Date(dates[[2L]])]
+  }
+  weekly_policy <- if (identical(mod$weekly_policy,
+                                 "selected_days_within_week")) {
+    "selected_days"
+  } else {
+    "whole_weeks"
+  }
+  weekly <- summarise_selected_week_enrolment(
+    daily = all_daily,
+    dates = dates,
+    sites = site_arg,
+    policy = weekly_policy
+  )
+  undated <- data.table::as.data.table(
+    release$tables$neonatal_undated_admissions
+  )
+
+  headline_n <- if (nrow(daily) > 0L) as.integer(sum(daily$enrolled_n)) else 0L
+
+  # E3: use the shared chainDashboard curve calculation so the setup preview
+  # and live dashboard plot the exact same site curves and combined line.
+  curve_pts <- summarise_enrolment_curve_points(
+    daily = all_daily,
+    dates = dates,
+    sites = site_arg
+  )
+  curve_plot <- if (nrow(curve_pts$plot_data) > 0L) {
+    ggplot2::ggplot(
+      curve_pts$plot_data,
+      ggplot2::aes(
+        x = date_enrol,
+        y = cumulative_n,
+        colour = site_code,
+        group = site_code
+      )
+    ) +
+      ggplot2::geom_line(linewidth = 0.9) +
+      ggplot2::geom_point(size = 1.5) +
+      ggplot2::labs(
+        title = if (isTRUE(def$training_only)) {
+          "Training data - Cumulative enrolment preview"
+        } else {
+          paste0(def$study_title %||% def$study_id, " - Cumulative enrolment")
+        },
+        x = "Enrolment date",
+        y = "Cumulative admissions",
+        colour = "Site"
+      ) +
+      ggplot2::theme_minimal(base_size = 11)
+  } else {
+    ggplot2::ggplot() +
+      ggplot2::annotate("text", x = 0, y = 0,
+                        label = "No dated enrolments in selected scope.") +
+      ggplot2::theme_void()
+  }
+
+  missing_preview <- NULL
+  if ("clinical_form_completeness" %in% names(release$tables)) {
+    fc_tbl <- summarise_form_completeness_sites(
+      release$tables$clinical_form_completeness,
+      sites = site_arg
+    )
+    absent_dt <- data.table::as.data.table(release$tables$clinical_form_absent)
+    inc_dt <- data.table::as.data.table(release$tables$clinical_form_incomplete)
+    unv_dt <- data.table::as.data.table(release$tables$clinical_form_unverified)
+    fld_dt <- data.table::as.data.table(release$tables$clinical_fields)
+    unr_dt <- data.table::as.data.table(
+      release$tables$clinical_field_unresolved
+    )
+    all_case_ids <- c(
+      absent_dt$case_id, inc_dt$case_id, unv_dt$case_id,
+      fld_dt$case_id, unr_dt$case_id
+    )
+    missing_preview <- list(
+      form_completeness = fc_tbl,
+      field_completeness = data.table::as.data.table(
+        release$tables$clinical_field_completeness
+      ),
+      query_overview = data.table::as.data.table(
+        release$tables$clinical_query_overview
+      ),
+      absent = absent_dt,
+      incomplete = inc_dt,
+      unverified = unv_dt,
+      fields = fld_dt,
+      unresolved = unr_dt,
+      duplicate_case_ids_n = as.integer(sum(duplicated(all_case_ids)))
+    )
+  }
+
+  lab_preview <- NULL
+  if ("lab_source_status" %in% names(release$tables)) {
+    sp_tot <- summarise_lab_activity_sites(
+      release$tables$lab_total_samples_by_site,
+      sites = site_arg
+    )
+    rej_dt <- data.table::as.data.table(
+      release$tables$lab_rejected_specimens_worklist
+    )
+    mast_dt <- data.table::as.data.table(
+      release$tables$lab_missing_ast_worklist
+    )
+    conf_dt <- data.table::as.data.table(
+      release$tables$lab_ast_conflict_worklist
+    )
+    res_dt <- data.table::as.data.table(
+      release$tables$lab_ast_resistance_summary
+    )
+    qov_dt <- data.table::as.data.table(release$tables$lab_query_overview)
+
+    # Collect the case IDs from one laboratory worklist
+    #
+    # Read the case IDs from the published release so the preview can flag a
+    # record that appears on more than one laboratory worklist. An unavailable
+    # source marker has no records, so it contributes no IDs.
+    #
+    # @param tbl One worklist table from the laboratory tables.
+    # @return A character vector of case IDs, or `character(0)` when the table
+    #   is not a data frame, carries no `case_id` column, or marks its source
+    #   as unavailable.
+    # @noRd
+    extract_ids <- function(tbl) {
+      if (is.data.frame(tbl) && !chainDataPrep::is_unavailable_table(tbl) &&
+          "case_id" %in% names(tbl)) {
+        as.character(tbl$case_id)
+      } else {
+        character()
+      }
+    }
+    prior_ids <- if (!is.null(missing_preview)) {
+      c(
+        extract_ids(missing_preview$absent),
+        extract_ids(missing_preview$incomplete),
+        extract_ids(missing_preview$unverified),
+        extract_ids(missing_preview$fields),
+        extract_ids(missing_preview$unresolved)
+      )
+    } else {
+      character()
+    }
+    lab_ids <- c(
+      extract_ids(rej_dt), extract_ids(mast_dt), extract_ids(conf_dt)
+    )
+    lab_preview <- list(
+      source_status = data.table::as.data.table(
+        release$tables$lab_source_status
+      ),
+      specimen_totals = sp_tot,
+      resistance = res_dt,
+      rejected = rej_dt,
+      missing_ast = mast_dt,
+      ast_conflicts = conf_dt,
+      query_overview = qov_dt,
+      duplicate_case_ids_n = as.integer(sum(duplicated(c(prior_ids, lab_ids))))
+    )
+  }
+
+  reconciliation_preview <- NULL
+  if ("lab_sample_completeness_summary" %in% names(release$tables)) {
+    sc_tbl <- summarise_sample_reconciliation_sites(
+      release$tables$lab_sample_completeness_summary,
+      sites = site_arg
+    )
+    cwr_dt <- data.table::as.data.table(
+      release$tables$lab_reconciliation_worklist
+    )
+    unm_dt <- data.table::as.data.table(
+      release$tables$lab_unmatched_kidms_worklist
+    )
+    amb_dt <- data.table::as.data.table(
+      release$tables$lab_ambiguous_receipt_worklist
+    )
+    dm_dt <- data.table::as.data.table(
+      release$tables$lab_date_mismatch_worklist
+    )
+    rov_dt <- data.table::as.data.table(
+      release$tables$lab_reconciliation_overview
+    )
+
+    # Collect the case IDs from one reconciliation worklist
+    #
+    # Read the case IDs so the preview can flag a record that appears on more
+    # than one reconciliation worklist. An unavailable source marker has no
+    # records, so it contributes no IDs.
+    #
+    # @param tbl One worklist table from the reconciliation tables.
+    # @return A character vector of case IDs, or `character(0)` when the table
+    #   is not a data frame, carries no `case_id` column, or marks its source
+    #   as unavailable.
+    # @noRd
+    extract_prev_ids <- function(tbl) {
+      if (is.data.frame(tbl) && !chainDataPrep::is_unavailable_table(tbl) &&
+          "case_id" %in% names(tbl)) {
+        as.character(tbl$case_id)
+      } else {
+        character()
+      }
+    }
+    earlier_ids <- c(
+      if (!is.null(missing_preview)) {
+        c(
+          extract_prev_ids(missing_preview$absent),
+          extract_prev_ids(missing_preview$incomplete),
+          extract_prev_ids(missing_preview$unverified),
+          extract_prev_ids(missing_preview$fields),
+          extract_prev_ids(missing_preview$unresolved)
+        )
+      } else {
+        character()
+      },
+      if (!is.null(lab_preview)) {
+        c(
+          extract_prev_ids(lab_preview$rejected),
+          extract_prev_ids(lab_preview$missing_ast),
+          extract_prev_ids(lab_preview$ast_conflicts)
+        )
+      } else {
+        character()
+      }
+    )
+    rec_prev_ids <- c(
+      extract_prev_ids(cwr_dt),
+      extract_prev_ids(unm_dt),
+      extract_prev_ids(amb_dt),
+      extract_prev_ids(dm_dt)
+    )
+    reconciliation_preview <- list(
+      completeness = sc_tbl,
+      collected_no_receipt = cwr_dt,
+      unmatched_kidms = unm_dt,
+      ambiguous_receipt = amb_dt,
+      date_mismatches = dm_dt,
+      overview = rov_dt,
+      duplicate_case_ids_n = as.integer(sum(duplicated(
+        c(earlier_ids, rec_prev_ids)
+      )))
+    )
+  }
+
+  screening_preview <- NULL
+  if ("screening_flow" %in% names(release$tables)) {
+    sf_tbl <- summarise_screening_flow_sites(
+      release$tables$screening_flow,
+      sites = site_arg
+    )
+    sr_dt <- data.table::as.data.table(release$tables$screening_reasons)
+    sw_dt <- data.table::as.data.table(release$tables$screening_by_week)
+    smd_dt <- data.table::as.data.table(
+      release$tables$clinical_screening_missing_decision
+    )
+    slk_dt <- data.table::as.data.table(
+      release$tables$screening_linkage_worklist
+    )
+
+    # Collect the case IDs from one screening worklist
+    #
+    # Read the case IDs so the preview can flag a record that appears on more
+    # than one screening worklist. An unavailable source marker has no records,
+    # so it contributes no IDs.
+    #
+    # @param tbl One worklist table from the screening tables.
+    # @return A character vector of case IDs, or `character(0)` when the table
+    #   is not a data frame, carries no `case_id` column, or marks its source
+    #   as unavailable.
+    # @noRd
+    extract_s_ids <- function(tbl) {
+      if (is.data.frame(tbl) && !chainDataPrep::is_unavailable_table(tbl) &&
+          "case_id" %in% names(tbl)) {
+        as.character(tbl$case_id)
+      } else {
+        character()
+      }
+    }
+    all_earlier_ids <- c(
+      if (!is.null(missing_preview)) {
+        c(
+          extract_s_ids(missing_preview$absent),
+          extract_s_ids(missing_preview$incomplete),
+          extract_s_ids(missing_preview$unverified),
+          extract_s_ids(missing_preview$fields),
+          extract_s_ids(missing_preview$unresolved)
+        )
+      } else {
+        character()
+      },
+      if (!is.null(lab_preview)) {
+        c(
+          extract_s_ids(lab_preview$rejected),
+          extract_s_ids(lab_preview$missing_ast),
+          extract_s_ids(lab_preview$ast_conflicts)
+        )
+      } else {
+        character()
+      },
+      if (!is.null(reconciliation_preview)) {
+        c(
+          extract_s_ids(reconciliation_preview$collected_no_receipt),
+          extract_s_ids(reconciliation_preview$unmatched_kidms),
+          extract_s_ids(reconciliation_preview$ambiguous_receipt),
+          extract_s_ids(reconciliation_preview$date_mismatches)
+        )
+      } else {
+        character()
+      }
+    )
+    scr_prev_ids <- c(extract_s_ids(smd_dt), extract_s_ids(slk_dt))
+    screening_preview <- list(
+      flow = sf_tbl,
+      reasons = sr_dt,
+      weekly = sw_dt,
+      missing_decision = smd_dt,
+      linkage = slk_dt,
+      duplicate_case_ids_n = as.integer(sum(duplicated(
+        c(all_earlier_ids, scr_prev_ids)
+      )))
+    )
+  }
+
+  followup_preview <- NULL
+  if ("followup_summary" %in% names(release$tables)) {
+    fu_sum <- summarise_followup_sites(
+      release$tables$followup_summary,
+      sites = site_arg
+    )
+    fu_up <- data.table::as.data.table(
+      release$tables$followup_upcoming_schedule
+    )
+    fu_ov <- data.table::as.data.table(
+      release$tables$followup_overdue_worklist
+    )
+    fu_dv <- data.table::as.data.table(
+      release$tables$followup_visit_deviations
+    )
+
+    # Collect the case IDs from one follow-up worklist
+    #
+    # Read the case IDs so the preview can flag a record that appears on more
+    # than one follow-up worklist. An unavailable source marker has no records,
+    # so it contributes no IDs.
+    #
+    # @param tbl One worklist table from the follow-up tables.
+    # @return A character vector of case IDs, or `character(0)` when the table
+    #   is not a data frame, carries no `case_id` column, or marks its source
+    #   as unavailable.
+    # @noRd
+    extract_f_ids <- function(tbl) {
+      if (is.data.frame(tbl) && !chainDataPrep::is_unavailable_table(tbl) &&
+          "case_id" %in% names(tbl)) {
+        as.character(tbl$case_id)
+      } else {
+        character()
+      }
+    }
+    earlier_five_ids <- c(
+      if (!is.null(missing_preview)) {
+        c(
+          extract_f_ids(missing_preview$absent),
+          extract_f_ids(missing_preview$incomplete),
+          extract_f_ids(missing_preview$unverified),
+          extract_f_ids(missing_preview$fields),
+          extract_f_ids(missing_preview$unresolved)
+        )
+      } else {
+        character()
+      },
+      if (!is.null(lab_preview)) {
+        c(
+          extract_f_ids(lab_preview$rejected),
+          extract_f_ids(lab_preview$missing_ast),
+          extract_f_ids(lab_preview$ast_conflicts)
+        )
+      } else {
+        character()
+      },
+      if (!is.null(reconciliation_preview)) {
+        c(
+          extract_f_ids(reconciliation_preview$collected_no_receipt),
+          extract_f_ids(reconciliation_preview$unmatched_kidms),
+          extract_f_ids(reconciliation_preview$ambiguous_receipt),
+          extract_f_ids(reconciliation_preview$date_mismatches)
+        )
+      } else {
+        character()
+      },
+      if (!is.null(screening_preview)) {
+        c(
+          extract_f_ids(screening_preview$missing_decision),
+          extract_f_ids(screening_preview$linkage)
+        )
+      } else {
+        character()
+      }
+    )
+    fu_prev_ids <- c(extract_f_ids(fu_ov), extract_f_ids(fu_dv))
+    followup_preview <- list(
+      summary = fu_sum,
+      upcoming = fu_up,
+      overdue = fu_ov,
+      deviations = fu_dv,
+      duplicate_case_ids_n = as.integer(sum(duplicated(
+        c(earlier_five_ids, fu_prev_ids)
+      )))
+    )
+  }
+
+  explore_preview <- NULL
+  if ("clinical_baseline_summary" %in% names(release$tables)) {
+    base_tbl <- summarise_clinical_baseline_sites(
+      release$tables$clinical_baseline_summary,
+      sites = site_arg
+    )
+    meas_dt <- data.table::as.data.table(
+      release$tables$clinical_measurement_summary
+    )
+    cat_dt <- data.table::as.data.table(
+      release$tables$clinical_variable_catalogue
+    )
+    fe_dt <- if ("field_evaluations" %in% names(release$tables)) {
+      data.table::as.data.table(release$tables$field_evaluations)
+    } else {
+      NULL
+    }
+    explore_preview <- list(
+      catalogue = cat_dt,
+      baseline_table = base_tbl,
+      measurements = meas_dt,
+      field_evaluations = fe_dt
+    )
+  }
+
+  list(
+    training_only = isTRUE(def$training_only),
+    banner = if (isTRUE(def$training_only)) "Training data" else NULL,
+    release_id = as.character(release$release$release_id[[1L]]),
+    headline_n = headline_n,
+    daily = daily,
+    weekly = weekly,
+    undated = undated,
+    curve_plot = curve_plot,
+    preview_results = preview,
+    missing_data = missing_preview,
+    laboratory = lab_preview,
+    reconciliation = reconciliation_preview,
+    screening = screening_preview,
+    followup = followup_preview,
+    clinical_explore = explore_preview
+  )
+}
+
+```
+
+```{r tests-visualisations_and_flows}
+testthat::test_that("ES07 Wave 4 pure plot themes, formatters, and flow builders work without shiny", {
+  testthat::expect_identical(component_export_format("plot"), "png")
+  testthat::expect_identical(component_export_format("table"), "csv")
+  testthat::expect_match(format_refresh_timestamp("2026-01-31T10:00:00Z"), "Last successful update")
+  testthat::expect_true(inherits(chain_plot_theme(), "theme"))
+  testthat::expect_true(inherits(empty_rule_plot("No data"), "ggplot"))
+  testthat::expect_identical(escape_svg_text("A & B < C"), "A &amp; B &lt; C")
+  testthat::expect_identical(format_stat(1200, "count"), "1,200")
+  testthat::expect_identical(
+    format_period(as.Date(c("2026-01-01", "2026-01-31"))),
+    "01 Jan 2026 to 31 Jan 2026"
+  )
+})
+```

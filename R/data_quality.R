@@ -593,6 +593,764 @@ summarise_codebook_categorical <- function(eval_rows,
   list(overall = overall, by_group = by_group, summary = summary_dt)
 }
 
+#' Resolve readable form labels from a release dictionary and optional overrides
+#'
+#' @param release Loaded release list.
+#' @param form_labels Optional named character vector of study overrides.
+#' @return Named character vector mapping `form_name` to display `form_label`.
+#' @export
+#'
+dictionary_form_labels <- function(release, form_labels = NULL) {
+  chainDataPrep::normalise_release_dictionary(
+    release, form_labels = form_labels
+  )$form_labels
+}
+
+#' Format a human-readable field label with its declared unit when present
+#'
+#' Appends `" (<unit>)"` when `include_unit = TRUE`, a non-empty `unit` exists,
+#' and the unit text is not already shown inside `field_label`.
+#'
+#' @param fields_dt Normalised `field_dictionary` table.
+#' @param var_name Raw `variable_field_name`.
+#' @param include_unit Logical; append the declared unit when available.
+#' @return Clean character display label.
+#' @export
+#'
+dictionary_field_label <- function(fields_dt, var_name, include_unit = TRUE) {
+  fallback <- as.character(var_name)[[1L]]
+  if (!is.data.frame(fields_dt) || !nrow(fields_dt) ||
+      !"variable_field_name" %in% names(fields_dt)) {
+    return(fallback)
+  }
+  dt <- data.table::as.data.table(fields_dt)
+  hit <- dt[variable_field_name == fallback]
+  if (!nrow(hit)) {
+    return(fallback)
+  }
+  label <- if ("field_label" %in% names(hit)) {
+    trimws(as.character(hit$field_label[[1L]]))
+  } else {
+    fallback
+  }
+  if (is.na(label) || !nzchar(label)) {
+    label <- fallback
+  }
+  if (isTRUE(include_unit)) {
+    unit <- chainDataPrep::dictionary_field_unit(dt, fallback)
+    unit_tag <- paste0("(", unit, ")")
+    if (nzchar(unit) && !grepl(unit_tag, label, fixed = TRUE)) {
+      label <- paste0(label, " ", unit_tag)
+    }
+  }
+  label
+}
+
+#' Derive default checkbox groups from codebook metadata with overrides
+#'
+#' Reads checkbox fields (`field_type == "checkbox"` or
+#' `canonical_type == "checkbox"`) from `release$tables$field_dictionary` and
+#' builds default `checkbox_groups` entries when omitted in `settings.yml`,
+#' preserving any explicit study overrides in `checkbox_groups`.
+#'
+#' @param release Loaded release list containing `$tables$field_dictionary`.
+#' @param checkbox_groups Optional named list of explicit overrides from
+#'   `settings.yml`.
+#' @return Named list of checkbox group definitions.
+#' @export
+#'
+dictionary_checkbox_groups <- function(release, checkbox_groups = NULL) {
+  overrides <- if (is.list(checkbox_groups)) checkbox_groups else list()
+  dict <- chainDataPrep::normalise_release_dictionary(release)
+  fields_dt <- dict$fields
+  if (!is.data.frame(fields_dt) || !nrow(fields_dt) ||
+      !"variable_field_name" %in% names(fields_dt)) {
+    return(overrides)
+  }
+  declared <- unlist(lapply(overrides, function(group) group$fields))
+  covered <- union(names(overrides), declared)
+  fields <- fields_dt[!fields_dt$variable_field_name %in% covered]
+  if (!nrow(fields)) {
+    return(overrides)
+  }
+
+  field_types <- if ("canonical_type" %in% names(fields)) {
+    fields$canonical_type
+  } else {
+    fields$field_type
+  }
+  checked <- fields[which(tolower(trimws(field_types)) == "checkbox")]
+  derived <- list()
+  for (i in seq_len(nrow(checked))) {
+    field <- trimws(as.character(checked$variable_field_name[[i]]))
+    form <- trimws(as.character(checked$form_name[[i]]))
+    if (is.na(field) || !nzchar(field) || is.na(form) || !nzchar(form)) {
+      next
+    }
+    label <- trimws(as.character(checked$field_label[[i]]))
+    if (is.na(label) || !nzchar(label)) {
+      label <- field
+    }
+    derived[[field]] <- list(
+      form = form, label = label, fields = field, single_question = TRUE
+    )
+  }
+  c(overrides, derived)
+}
+
+#' Build a structured guided-resolution record for one query case (RE25)
+#'
+#' Presents the issue, its analytical effect, the exact source form and repeat
+#' instances to inspect, the next action for the data manager, and the current
+#' verification status (`"open"` until the next verified update confirms
+#' resolution).
+#'
+#' @param case_row One-row `data.frame` or named list describing the query case.
+#' @param recheck_status Character scalar: `"open"` or `"resolved"`.
+#' @return Named list describing the guided query record.
+#' @export
+#'
+build_query_resolution_guide <- function(case_row, recheck_status = "open") {
+  get_val <- function(nm, default = "") {
+    v <- case_row[[nm]]
+    if (is.null(v) || length(v) == 0L || is.na(v[[1L]])) {
+      default
+    } else {
+      as.character(v[[1L]])
+    }
+  }
+  list(
+    case_id = get_val("case_id"),
+    site_code = get_val("site_code"),
+    record_id = get_val("record_id"),
+    rule_id = get_val("rule_id"),
+    issue = get_val("issue"),
+    analytical_effect = get_val("analytical_effect"),
+    source_form = get_val("source_form"),
+    target_repeats = get_val("target_repeats"),
+    next_action = get_val("next_action"),
+    recheck_status = as.character(recheck_status)[[1L]]
+  )
+}
+
+#' Re-check whether a guided query case closed in the next verified update (RE25)
+#'
+#' Keeps the case `"open"` if the same `(site_code, record_id, rule_id)` still
+#' appears in `updated_worklist`, and returns `"resolved"` only when cleared in
+#' the verified update.
+#'
+#' @param guide Output of [build_query_resolution_guide()].
+#' @param updated_worklist Worklist `data.frame` from the next verified update
+#'   with columns `site_code`, `record_id`, and `rule_id`.
+#' @return Updated guide list with `recheck_status` set to `"open"` or
+#'   `"resolved"`.
+#' @export
+#'
+verify_query_resolution <- function(guide, updated_worklist) {
+  out <- guide
+  if (is.null(updated_worklist) || !is.data.frame(updated_worklist) ||
+      nrow(updated_worklist) == 0L) {
+    out$recheck_status <- "resolved"
+    return(out)
+  }
+  dt <- data.table::as.data.table(updated_worklist)
+  still_open <- nrow(dt[
+    as.character(site_code) == guide$site_code &
+      as.character(record_id) == guide$record_id &
+      as.character(rule_id) == guide$rule_id
+  ]) > 0L
+  out$recheck_status <- if (still_open) "open" else "resolved"
+  out
+}
+
+#' Format a count and percentage pair for tables and reports
+#'
+#' Combines an integer count and a 0-to-100 percentage as `"1,636 (100.0%)"`,
+#' keeping missing percentages as a bare count and missing counts as
+#' `"Unavailable"`.
+#'
+#' @param count Numeric or integer count vector.
+#' @param percent Numeric percentage vector on the 0 to 100 scale.
+#' @return Character vector of formatted `"n (pct%)"` strings.
+#' @export
+#'
+format_count_percent <- function(count, percent) {
+  n_rows <- length(count)
+  if (!n_rows) {
+    return(character())
+  }
+  out <- rep("Unavailable", n_rows)
+  has_count <- !is.na(count)
+  has_pct <- has_count & !is.na(percent) & is.finite(as.numeric(percent))
+
+  if (any(has_count & !has_pct)) {
+    idx <- which(has_count & !has_pct)
+    out[idx] <- format(count[idx], big.mark = ",", trim = TRUE)
+  }
+  if (any(has_pct)) {
+    idx <- which(has_pct)
+    out[idx] <- sprintf(
+      "%s (%.1f%%)",
+      format(count[idx], big.mark = ",", trim = TRUE),
+      as.numeric(percent[idx])
+    )
+  }
+  out
+}
+
+#' Resolve dictionary metadata and target variable for categorical exploration
+#'
+#' @param release Loaded release list.
+#' @param form_name Selected REDCap instrument name or `NULL`.
+#' @param var_name Selected raw REDCap field name or `NULL`.
+#' @param default_form Fallback REDCap instrument name.
+#' @param extra_numeric_fields Optional extra numeric field names excluded from
+#'   categorical choices.
+#' @return A list with `ok = TRUE`, `form_name`, `var_name`, and `q_label`, or
+#'   `ok = FALSE` and `reason`.
+#' @export
+#'
+prepare_codebook_categorical_target <- function(release,
+                                                form_name,
+                                                var_name,
+                                                default_form,
+                                                extra_numeric_fields = character()) {
+  dict <- chainDataPrep::normalise_release_dictionary(release)
+  fields_dt <- dict$fields
+  choices_dt <- dict$choices
+  eval_dt <- release$tables$field_evaluations
+  if (!is.data.frame(fields_dt) || !is.data.frame(choices_dt) ||
+      !is.data.frame(eval_dt) ||
+      chainDataPrep::is_unavailable_table(fields_dt) ||
+      chainDataPrep::is_unavailable_table(eval_dt)) {
+    return(list(
+      ok = FALSE,
+      reason = paste(
+        "Codebook variable exploration requires field_dictionary",
+        "and field_evaluations in the release."
+      )
+    ))
+  }
+
+  resolved_form <- form_name %||% default_form
+  vars <- dashboard_codebook_choices(
+    fields_dt = fields_dt,
+    form_name = resolved_form,
+    kind = "categorical",
+    extra_numeric_fields = extra_numeric_fields
+  )
+  if (!length(vars)) {
+    return(list(
+      ok = FALSE,
+      reason = "No categorical variables are available for this form."
+    ))
+  }
+  resolved_var <- if (is.null(var_name) || !var_name %in% vars) {
+    vars[[1L]]
+  } else {
+    var_name
+  }
+  q_label <- dictionary_field_label(
+    fields_dt, resolved_var, include_unit = FALSE
+  )
+
+  list(
+    ok = TRUE,
+    form_name = resolved_form,
+    var_name = resolved_var,
+    q_label = q_label
+  )
+}
+
+#' Compute shared categorical explorer summary across overall, split and table
+#'
+#' @param release Loaded release list.
+#' @param target Output of [prepare_codebook_categorical_target()].
+#' @param sites Selected site codes or `NULL`.
+#' @param split_var Split variable name (default `"site_code"`).
+#' @param split_choices Named character vector of split-variable choices.
+#' @param selected_rows Optional pre-selected rows from
+#'   [select_codebook_variable_rows()].
+#' @param split_rows Optional pre-split rows from
+#'   [attach_codebook_split_variable()].
+#' @return A list with `ok = TRUE`, `cat_sum`, `subtitle`, `split_label`,
+#'   `var_name`, and `q_label`, or `ok = FALSE` and `reason`.
+#' @export
+#'
+prepare_codebook_categorical_summary <- function(release,
+                                                 target,
+                                                 sites,
+                                                 split_var = "site_code",
+                                                 split_choices = character(),
+                                                 selected_rows = NULL,
+                                                 split_rows = NULL) {
+  if (!isTRUE(target$ok)) {
+    return(target)
+  }
+
+  resolved_split <- split_var %||% "site_code"
+  split_label <- names(split_choices)[match(resolved_split, split_choices)]
+  if (length(split_label) != 1L || is.na(split_label) || !nzchar(split_label)) {
+    split_label <- resolved_split
+  }
+
+  sub_split <- split_rows
+  if (is.null(sub_split)) {
+    sub <- if (is.null(selected_rows)) {
+      select_codebook_variable_rows(
+        eval_dt = release$tables$field_evaluations,
+        form_name = target$form_name,
+        field_name = target$var_name,
+        sites = sites
+      )
+    } else {
+      selected_rows
+    }
+    if (is.null(sub) || !nrow(sub)) {
+      return(list(
+        ok = FALSE,
+        reason = "No records match the selected form, variable and site.",
+        empty_table = TRUE
+      ))
+    }
+    sub_split <- attach_codebook_split_variable(
+      eval_rows = sub,
+      eval_dt = release$tables$field_evaluations,
+      choices_dt = release$tables$choice_dictionary,
+      split_var = resolved_split
+    )
+  }
+  if (is.null(sub_split) || !nrow(sub_split)) {
+    return(list(
+      ok = FALSE,
+      reason = "No records match the selected form, variable and site.",
+      empty_table = TRUE
+    ))
+  }
+  if (identical(attr(sub_split, "split_status"), "unavailable")) {
+    return(list(
+      ok = FALSE,
+      reason = attr(sub_split, "split_reason") %||% paste0(
+        "Requested split variable '", resolved_split, "' is unavailable."
+      ),
+      empty_table = TRUE
+    ))
+  }
+
+  cat_sum <- summarise_codebook_categorical(
+    eval_rows = sub_split,
+    choices_dt = release$tables$choice_dictionary,
+    variable_name = target$var_name,
+    group_col = "split_group"
+  )
+  s <- cat_sum$summary
+  subtitle <- paste0(
+    "Raw field: ", target$var_name,
+    " | Applicable: ", format(sum(s$applicable_n), big.mark = ","),
+    " | Answered: ", format(sum(s$answered_n), big.mark = ","),
+    " | Blank: ", sum(s$blank_n),
+    " | Explicit unknown: ", sum(s$explicit_unknown_n),
+    " | Invalid: ", sum(s$invalid_n),
+    " | Not applicable: ", sum(s$not_applicable_n),
+    " | Unresolved: ", sum(s$unresolved_n)
+  )
+
+  list(
+    ok = TRUE,
+    var_name = target$var_name,
+    q_label = target$q_label,
+    split_label = split_label,
+    cat_sum = cat_sum,
+    subtitle = subtitle
+  )
+}
+
+#' Resolve dictionary metadata and plausibility bounds for numeric exploration
+#'
+#' @param release Loaded release list.
+#' @param form_name Selected REDCap instrument name or `NULL`.
+#' @param var_name Selected raw REDCap field name or `NULL`.
+#' @param default_form Fallback REDCap instrument name.
+#' @param extra_numeric_fields Optional extra numeric field names.
+#' @param clinical_bounds Optional named list of `c(low, high)` bounds.
+#' @return A list with `ok = TRUE`, `form_name`, `var_name`, `q_label`, and
+#'   `bounds`, or `ok = FALSE` and `reason`.
+#' @export
+#'
+prepare_codebook_numeric_target <- function(release,
+                                            form_name,
+                                            var_name,
+                                            default_form,
+                                            extra_numeric_fields = character(),
+                                            clinical_bounds = list()) {
+  clinical_bounds <- chainDataPrep::validate_clinical_bounds(clinical_bounds)
+  dict <- chainDataPrep::normalise_release_dictionary(release)
+  fields_dt <- dict$fields
+  eval_dt <- release$tables$field_evaluations
+  if (!is.data.frame(fields_dt) || !is.data.frame(eval_dt) ||
+      chainDataPrep::is_unavailable_table(fields_dt) ||
+      chainDataPrep::is_unavailable_table(eval_dt)) {
+    return(list(
+      ok = FALSE,
+      reason = paste(
+        "Numeric variable exploration requires field_dictionary",
+        "and field_evaluations in the release."
+      )
+    ))
+  }
+
+  resolved_form <- form_name %||% default_form
+  vars <- dashboard_codebook_choices(
+    fields_dt = fields_dt,
+    form_name = resolved_form,
+    kind = "numeric",
+    extra_numeric_fields = extra_numeric_fields
+  )
+  if (!length(vars)) {
+    return(list(
+      ok = FALSE,
+      reason = "No numeric variables are available for this form."
+    ))
+  }
+  resolved_var <- if (is.null(var_name) || !var_name %in% vars) {
+    vars[[1L]]
+  } else {
+    var_name
+  }
+
+  f_row <- data.table::as.data.table(fields_dt)[
+    variable_field_name == resolved_var
+  ]
+  q_label <- dictionary_field_label(
+    fields_dt, resolved_var, include_unit = TRUE
+  )
+  lo <- NA_real_
+  hi <- NA_real_
+  if (resolved_var %in% names(clinical_bounds)) {
+    lo <- clinical_bounds[[resolved_var]][[1L]]
+    hi <- clinical_bounds[[resolved_var]][[2L]]
+  } else if (nrow(f_row)) {
+    lo <- suppressWarnings(as.numeric(f_row$validation_min[[1L]]))
+    hi <- suppressWarnings(as.numeric(f_row$validation_max[[1L]]))
+  }
+
+  list(
+    ok = TRUE,
+    form_name = resolved_form,
+    var_name = resolved_var,
+    q_label = q_label,
+    bounds = c(lo, hi)
+  )
+}
+
+#' Compute shared numeric explorer summary across overall, split and table
+#'
+#' @param release Loaded release list.
+#' @param target Output of [prepare_codebook_numeric_target()].
+#' @param sites Selected site codes or `NULL`.
+#' @param split_var Split variable name (default `"site_code"`).
+#' @param split_choices Named character vector of split-variable choices.
+#' @param range_mode `"plausible"` or `"all"`.
+#' @param selected_rows Optional pre-selected rows from
+#'   [select_codebook_variable_rows()].
+#' @param split_rows Optional pre-split rows from
+#'   [attach_codebook_split_variable()].
+#' @return A list with `ok = TRUE`, `summarised`, `subtitle`, `split_label`,
+#'   `var_name`, and `q_label`, or `ok = FALSE` and `reason`.
+#' @export
+#'
+prepare_codebook_numeric_summary <- function(release,
+                                             target,
+                                             sites,
+                                             split_var = "site_code",
+                                             split_choices = character(),
+                                             range_mode = "plausible",
+                                             selected_rows = NULL,
+                                             split_rows = NULL) {
+  if (!isTRUE(target$ok)) {
+    return(target)
+  }
+
+  resolved_split <- split_var %||% "site_code"
+  split_label <- names(split_choices)[match(resolved_split, split_choices)]
+  if (length(split_label) != 1L || is.na(split_label) || !nzchar(split_label)) {
+    split_label <- resolved_split
+  }
+
+  sub_split <- split_rows
+  if (is.null(sub_split)) {
+    sub <- if (is.null(selected_rows)) {
+      select_codebook_variable_rows(
+        eval_dt = release$tables$field_evaluations,
+        form_name = target$form_name,
+        field_name = target$var_name,
+        sites = sites
+      )
+    } else {
+      selected_rows
+    }
+    if (is.null(sub) || !nrow(sub)) {
+      return(list(
+        ok = FALSE,
+        reason = "No records match the selected numeric variable and site.",
+        empty_table = TRUE
+      ))
+    }
+    sub_split <- attach_codebook_split_variable(
+      eval_rows = sub,
+      eval_dt = release$tables$field_evaluations,
+      choices_dt = release$tables$choice_dictionary,
+      split_var = resolved_split
+    )
+  }
+  if (is.null(sub_split) || !nrow(sub_split)) {
+    return(list(
+      ok = FALSE,
+      reason = "No records match the selected numeric variable and site.",
+      empty_table = TRUE
+    ))
+  }
+  if (identical(attr(sub_split, "split_status"), "unavailable")) {
+    return(list(
+      ok = FALSE,
+      reason = attr(sub_split, "split_reason") %||% paste0(
+        "Requested split variable '", resolved_split, "' is unavailable."
+      ),
+      empty_table = TRUE
+    ))
+  }
+
+  summarised <- summarise_codebook_numeric(
+    eval_rows = sub_split,
+    bounds = target$bounds,
+    range_mode = range_mode %||% "plausible",
+    group_col = "split_group"
+  )
+  summary_dt <- summarised$summary
+  valid <- summarised$plotted
+  oor_n <- sum(summary_dt$out_of_range_n)
+  subtitle <- paste0(
+    "Raw field: ", target$var_name,
+    " | Plotted: ", format(nrow(valid), big.mark = ","),
+    " of ", format(sum(summary_dt$applicable_n), big.mark = ","), " applicable",
+    " | Out of range: ", oor_n,
+    " | Blank: ", sum(summary_dt$blank_n),
+    " | Not applicable: ", sum(summary_dt$not_applicable_n),
+    " | Unresolved: ", sum(summary_dt$unresolved_n)
+  )
+
+  list(
+    ok = TRUE,
+    var_name = target$var_name,
+    q_label = target$q_label,
+    split_label = split_label,
+    summarised = summarised,
+    subtitle = subtitle
+  )
+}
+
+#' Resolve dictionary metadata and target variable for checkbox exploration
+#'
+#' @param release Loaded release list.
+#' @param form_name Selected REDCap instrument name or `NULL`.
+#' @param target_id Selected checkbox group or raw field name or `NULL`.
+#' @param checkbox_groups Optional named list of declared checkbox groups.
+#' @param available_forms Optional precomputed eligible checkbox form names.
+#' @return A list with `ok = TRUE`, `form_name`, `target_id`, and `title_lbl`,
+#'   or `ok = FALSE` and `reason`.
+#' @export
+#'
+prepare_codebook_checkbox_target <- function(release,
+                                             form_name = NULL,
+                                             target_id = NULL,
+                                             checkbox_groups = list(),
+                                             available_forms = NULL) {
+  dict <- chainDataPrep::normalise_release_dictionary(release)
+  fields_dt <- dict$fields
+  choices_dt <- dict$choices
+  eval_dt <- release$tables$field_evaluations
+  if (!is.data.frame(fields_dt) || !is.data.frame(choices_dt) ||
+      !is.data.frame(eval_dt) ||
+      chainDataPrep::is_unavailable_table(fields_dt) ||
+      chainDataPrep::is_unavailable_table(eval_dt)) {
+    return(list(
+      ok = FALSE,
+      reason = paste(
+        "Checkbox exploration requires field_dictionary",
+        "and field_evaluations in the release."
+      )
+    ))
+  }
+
+  cb_forms <- if (is.null(available_forms)) {
+    dashboard_codebook_choices(
+      fields_dt = fields_dt,
+      kind = "checkbox",
+      choices_dt = choices_dt,
+      checkbox_groups = checkbox_groups
+    )
+  } else {
+    available_forms
+  }
+  if (!length(cb_forms)) {
+    return(list(
+      ok = FALSE,
+      reason = "No checkbox variables are available in this release."
+    ))
+  }
+
+  resolved_form <- if (is.null(form_name) || !form_name %in% cb_forms) {
+    cb_forms[[1L]]
+  } else {
+    form_name
+  }
+  vars <- dashboard_codebook_choices(
+    fields_dt = fields_dt,
+    form_name = resolved_form,
+    kind = "checkbox",
+    choices_dt = choices_dt,
+    checkbox_groups = checkbox_groups
+  )
+  if (!length(vars)) {
+    return(list(
+      ok = FALSE,
+      reason = "No checkbox variables are available for this form."
+    ))
+  }
+
+  resolved_target <- if (is.null(target_id) || !target_id %in% vars) {
+    vars[[1L]]
+  } else {
+    target_id
+  }
+  title_lbl <- if (is.list(checkbox_groups) &&
+                   resolved_target %in% names(checkbox_groups)) {
+    checkbox_groups[[resolved_target]]$label %||% resolved_target
+  } else {
+    f_row <- data.table::as.data.table(fields_dt)[
+      variable_field_name == resolved_target
+    ]
+    if (nrow(f_row)) f_row$field_label[[1L]] else resolved_target
+  }
+
+  list(
+    ok = TRUE,
+    form_name = resolved_form,
+    target_id = resolved_target,
+    title_lbl = title_lbl
+  )
+}
+
+#' Compute shared checkbox explorer summary across all four cards
+#'
+#' @param release Loaded release list.
+#' @param target Output of [prepare_codebook_checkbox_target()].
+#' @param sites Selected site codes or `NULL`.
+#' @param split_var Split variable name (default `"site_code"`).
+#' @param split_choices Named character vector of split-variable choices.
+#' @param denominator Prevalence denominator (`"answered"` or `"applicable"`).
+#' @param checkbox_groups Optional named list of declared checkbox groups.
+#' @param selected_rows Optional pre-selected rows from
+#'   [select_codebook_checkbox_rows()].
+#' @param split_rows Optional pre-split rows from
+#'   [attach_codebook_split_variable()].
+#' @return A list with `ok = TRUE`, `cb_sum`, `subtitle`, `split_label`,
+#'   `target_id`, and `title_lbl`, or `ok = FALSE` and `reason`.
+#' @export
+#'
+prepare_codebook_checkbox_summary <- function(release,
+                                              target,
+                                              sites,
+                                              split_var = "site_code",
+                                              split_choices = character(),
+                                              denominator = "answered",
+                                              checkbox_groups = list(),
+                                              selected_rows = NULL,
+                                              split_rows = NULL) {
+  if (!isTRUE(target$ok)) {
+    return(target)
+  }
+
+  resolved_split <- split_var %||% "site_code"
+  split_label <- names(split_choices)[match(resolved_split, split_choices)]
+  if (length(split_label) != 1L || is.na(split_label) || !nzchar(split_label)) {
+    split_label <- resolved_split
+  }
+  denom_mode <- denominator %||% "answered"
+
+  sub_split <- split_rows
+  if (is.null(sub_split)) {
+    sub <- if (is.null(selected_rows)) {
+      select_codebook_checkbox_rows(
+        eval_dt = release$tables$field_evaluations,
+        form_name = target$form_name,
+        target_id = target$target_id,
+        sites = sites,
+        checkbox_groups = checkbox_groups
+      )
+    } else {
+      selected_rows
+    }
+    if (is.null(sub) || !nrow(sub)) {
+      return(list(
+        ok = FALSE,
+        reason = "No records match the selected checkbox and site."
+      ))
+    }
+    sub_split <- attach_codebook_split_variable(
+      eval_rows = sub,
+      eval_dt = release$tables$field_evaluations,
+      choices_dt = release$tables$choice_dictionary,
+      split_var = resolved_split
+    )
+  }
+  if (is.null(sub_split) || !nrow(sub_split)) {
+    return(list(
+      ok = FALSE,
+      reason = "No records match the selected checkbox and site."
+    ))
+  }
+  if (identical(attr(sub_split, "split_status"), "unavailable")) {
+    return(list(
+      ok = FALSE,
+      reason = attr(sub_split, "split_reason") %||% paste0(
+        "Requested split variable '", resolved_split, "' is unavailable."
+      )
+    ))
+  }
+
+  cb_sum <- summarise_codebook_checkbox(
+    eval_rows = sub_split,
+    choices_dt = release$tables$choice_dictionary,
+    target_id = target$target_id,
+    checkbox_groups = checkbox_groups,
+    group_col = "split_group",
+    denominator = denom_mode
+  )
+
+  s <- cb_sum$summary
+  denom_lbl <- if (identical(denom_mode, "applicable")) {
+    "Applicable"
+  } else {
+    "Answered"
+  }
+  subtitle <- paste0(
+    "Denominator: ", denom_lbl,
+    " | Applicable: ", format(sum(s$applicable_n), big.mark = ","),
+    " | >=1 ticked: ", format(sum(s$answered_n), big.mark = ","),
+    " | All blank: ", format(sum(s$all_blank_n), big.mark = ",")
+  )
+
+  list(
+    ok = TRUE,
+    target_id = target$target_id,
+    title_lbl = target$title_lbl,
+    split_label = split_label,
+    cb_sum = cb_sum,
+    subtitle = subtitle
+  )
+}
+
 #' Count valid, missing, unknown, and other states for a numeric measure
 #'
 #' @param rows Admission-level `data.frame` or `data.table`.
@@ -1823,6 +2581,234 @@ summarise_ast_wide <- function(ast_summary) {
   )]
   data.table::setorder(wide, site_code, drug)
   wide
+}
+
+#' Format update-to-update record changes for dashboard display and downloads
+#'
+#' Wraps the output of `chainDataPrep::compare_study_updates()` with readable
+#' labels, update dates, and site scope, preserving an explicit message when no
+#' prior successful update exists (RE24).
+#'
+#' @param comparison List returned by `chainDataPrep::compare_study_updates()`.
+#' @param previous_cut_off Optional Date or character string for prior update.
+#' @param current_cut_off Optional Date or character string for current update.
+#' @param permitted_sites Optional character vector of authorised site codes.
+#' @return A list with `has_comparison`, `message`, `site_scope`,
+#'   `previous_cut_off`, `current_cut_off`, `summary` (`data.table`), and
+#'   `changes` (`data.table`).
+#' @export
+#'
+summarise_record_changes <- function(comparison,
+                                     previous_cut_off = NULL,
+                                     current_cut_off = NULL,
+                                     permitted_sites = NULL) {
+  if (!is.list(comparison) || is.null(comparison$has_comparison)) {
+    stop("Supply comparison from chainDataPrep::compare_study_updates().",
+         call. = FALSE)
+  }
+
+  scope_label <- if (is.null(permitted_sites) || length(permitted_sites) == 0L) {
+    "All authorised sites"
+  } else {
+    paste(permitted_sites, collapse = ", ")
+  }
+  prev_lbl <- if (is.null(previous_cut_off)) {
+    NA_character_
+  } else {
+    as.character(previous_cut_off)[[1L]]
+  }
+  curr_lbl <- if (is.null(current_cut_off)) {
+    NA_character_
+  } else {
+    as.character(current_cut_off)[[1L]]
+  }
+
+  if (!isTRUE(comparison$has_comparison)) {
+    return(list(
+      has_comparison = FALSE,
+      message = as.character(comparison$message %||%
+        "No prior successful update is available for comparison.")[[1L]],
+      site_scope = scope_label,
+      previous_cut_off = prev_lbl,
+      current_cut_off = curr_lbl,
+      summary = data.table::data.table(
+        change_type = character(),
+        label = character(),
+        count = integer()
+      ),
+      changes = data.table::data.table()
+    ))
+  }
+
+  changes_dt <- data.table::copy(data.table::as.data.table(comparison$changes))
+  if (!is.null(permitted_sites) && "site_code" %in% names(changes_dt)) {
+    changes_dt <- changes_dt[as.character(site_code) %in% permitted_sites]
+  }
+
+  label_map <- c(
+    added = "New records",
+    removed = "Removed records",
+    completed_blank = "Completed blanks",
+    corrected_value = "Corrected values",
+    cleared_value = "Cleared values"
+  )
+  ordered_types <- names(label_map)
+  counts <- vapply(ordered_types, function(ct) {
+    sum(changes_dt$change_type == ct, na.rm = TRUE)
+  }, integer(1L))
+  sum_dt <- data.table::data.table(
+    change_type = ordered_types,
+    label = unname(label_map),
+    count = as.integer(counts)
+  )
+
+  list(
+    has_comparison = TRUE,
+    message = as.character(comparison$message)[[1L]],
+    site_scope = scope_label,
+    previous_cut_off = prev_lbl,
+    current_cut_off = curr_lbl,
+    summary = sum_dt,
+    changes = changes_dt
+  )
+}
+
+#' Summarise dataset readiness per research question within permitted sites
+#'
+#' Evaluates each requested research question against the cohort population and
+#' domain-specific quality worklists (unresolved eligibility, duplicate keys,
+#' missing outcomes, unmatched specimens, unapproved derivations, and
+#' unavailable sources). Keeps unavailable sources distinct from verified
+#' zeroes and leaves the scientific decision with the investigator (RE23).
+#'
+#' @param questions List of research-question specifications. Each entry must
+#'   contain `question_id`, `title`, and `required_domains` (subset of
+#'   `c("enrolment", "eligibility", "outcomes", "laboratory", "derivations")`).
+#' @param population Cohort `data.frame` or `data.table` containing `site_code`.
+#' @param unresolved_eligibility Optional table of unresolved eligibility rows.
+#' @param duplicate_keys Optional table of duplicate key rows.
+#' @param missing_outcomes Optional table of missing outcome rows.
+#' @param unmatched_specimens Optional table of unmatched specimen/lab rows.
+#' @param unapproved_derivations Optional table of unapproved derivation rows.
+#' @param unavailable_domains Optional character vector of domains whose source
+#'   data were not captured.
+#' @param permitted_sites Optional character vector of authorised site codes.
+#' @return A `data.table` with one row per research question and readiness
+#'   counts, `readiness_status`, and a plain-language `impact_note`.
+#' @export
+#'
+summarise_research_readiness <- function(questions,
+                                         population,
+                                         unresolved_eligibility = NULL,
+                                         duplicate_keys = NULL,
+                                         missing_outcomes = NULL,
+                                         unmatched_specimens = NULL,
+                                         unapproved_derivations = NULL,
+                                         unavailable_domains = character(),
+                                         permitted_sites = NULL) {
+  if (!is.list(questions) || length(questions) == 0L) {
+    stop("Supply questions as a non-empty list.", call. = FALSE)
+  }
+  if (!is.data.frame(population)) {
+    stop("Supply population as a data.frame or data.table.", call. = FALSE)
+  }
+
+  scope_rows <- function(tbl) {
+    if (is.null(tbl) || !is.data.frame(tbl)) {
+      return(NULL)
+    }
+    dt <- data.table::as.data.table(tbl)
+    if (!is.null(permitted_sites) && "site_code" %in% names(dt)) {
+      dt <- dt[as.character(site_code) %in% permitted_sites]
+    }
+    dt
+  }
+
+  pop_dt <- scope_rows(population)
+  unres_dt <- scope_rows(unresolved_eligibility)
+  dup_dt <- scope_rows(duplicate_keys)
+  miss_dt <- scope_rows(missing_outcomes)
+  lab_dt <- scope_rows(unmatched_specimens)
+  deriv_dt <- scope_rows(unapproved_derivations)
+
+  unavail <- unique(as.character(unavailable_domains))
+  count_or_na <- function(dt, domain) {
+    if (domain %in% unavail) {
+      return(NA_integer_)
+    }
+    if (is.null(dt)) 0L else as.integer(nrow(dt))
+  }
+
+  domain_counts <- list(
+    enrolment = count_or_na(dup_dt, "enrolment"),
+    eligibility = count_or_na(unres_dt, "eligibility"),
+    outcomes = count_or_na(miss_dt, "outcomes"),
+    laboratory = count_or_na(lab_dt, "laboratory"),
+    derivations = count_or_na(deriv_dt, "derivations")
+  )
+
+  rows <- lapply(questions, function(q) {
+    req <- unique(as.character(q$required_domains))
+    unavail_req <- intersect(req, unavail)
+
+    unres_n <- if ("eligibility" %in% req) domain_counts$eligibility else 0L
+    dup_n <- if ("enrolment" %in% req) domain_counts$enrolment else 0L
+    miss_n <- if ("outcomes" %in% req) domain_counts$outcomes else 0L
+    lab_n <- if ("laboratory" %in% req) domain_counts$laboratory else 0L
+    deriv_n <- if ("derivations" %in% req) domain_counts$derivations else 0L
+
+    issue_parts <- character()
+    if (length(unavail_req) > 0L) {
+      issue_parts <- c(
+        issue_parts,
+        paste0("Unavailable source(s): ", paste(unavail_req, collapse = ", "))
+      )
+    }
+    if (!is.na(unres_n) && unres_n > 0L) {
+      issue_parts <- c(issue_parts, paste0(unres_n, " unresolved eligibility"))
+    }
+    if (!is.na(dup_n) && dup_n > 0L) {
+      issue_parts <- c(issue_parts, paste0(dup_n, " duplicate key(s)"))
+    }
+    if (!is.na(miss_n) && miss_n > 0L) {
+      issue_parts <- c(issue_parts, paste0(miss_n, " missing outcome(s)"))
+    }
+    if (!is.na(lab_n) && lab_n > 0L) {
+      issue_parts <- c(issue_parts, paste0(lab_n, " unmatched specimen(s)"))
+    }
+    if (!is.na(deriv_n) && deriv_n > 0L) {
+      issue_parts <- c(issue_parts, paste0(deriv_n, " unapproved derivation(s)"))
+    }
+
+    status <- if (length(unavail_req) > 0L) {
+      "unavailable_source"
+    } else if (length(issue_parts) > 0L) {
+      "needs_review"
+    } else {
+      "ready"
+    }
+    note <- if (identical(status, "ready")) {
+      "No blocking issues in the required domains for this research question."
+    } else {
+      paste(issue_parts, collapse = "; ")
+    }
+
+    data.table::data.table(
+      question_id = as.character(q$question_id)[[1L]],
+      title = as.character(q$title)[[1L]],
+      population_n = as.integer(nrow(pop_dt)),
+      unresolved_eligibility_n = unres_n,
+      duplicate_keys_n = dup_n,
+      missing_outcomes_n = miss_n,
+      unmatched_specimens_n = lab_n,
+      unapproved_derivations_n = deriv_n,
+      unavailable_sources = paste(unavail_req, collapse = ", "),
+      readiness_status = status,
+      impact_note = note
+    )
+  })
+
+  data.table::rbindlist(rows, use.names = TRUE)
 }
 
 #' Summarise clinical-to-KIDMS sample completeness across selected sites

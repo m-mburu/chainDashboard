@@ -811,3 +811,173 @@ testthat::test_that("FDC09 codebook summaries reject absent group_col and preser
   )
   testthat::expect_identical(attr(sp_bad, "split_status"), "unavailable")
 })
+
+testthat::test_that("RE23 summarise_research_readiness separates recruitment from AMR lab gaps and unavailable sources", {
+  pop <- data.table::data.table(
+    site_code = c("Kilifi", "Kilifi", "Mbagathi"),
+    admission_id = c("A1", "A2", "B1")
+  )
+  lab_gaps <- data.table::data.table(
+    site_code = c("Kilifi", "Mbagathi"),
+    specimen_id = c("S1", "S2")
+  )
+  questions <- list(
+    list(
+      question_id = "recruitment",
+      title = "Recruitment rate",
+      required_domains = c("enrolment", "eligibility")
+    ),
+    list(
+      question_id = "amr",
+      title = "Antimicrobial resistance",
+      required_domains = c("enrolment", "laboratory")
+    )
+  )
+
+  # Missing lab result affects AMR, leaving recruitment ready and unchanged.
+  res <- summarise_research_readiness(
+    questions = questions,
+    population = pop,
+    unmatched_specimens = lab_gaps,
+    permitted_sites = "Kilifi"
+  )
+  rec <- res[question_id == "recruitment"]
+  amr <- res[question_id == "amr"]
+  testthat::expect_identical(rec$population_n, 2L)
+  testthat::expect_identical(rec$readiness_status, "ready")
+  testthat::expect_identical(amr$population_n, 2L)
+  testthat::expect_identical(amr$unmatched_specimens_n, 1L)
+  testthat::expect_identical(amr$readiness_status, "needs_review")
+
+  # Unavailable laboratory source stays NA (distinct from verified zero).
+  res_unavail <- summarise_research_readiness(
+    questions = questions,
+    population = pop,
+    unavailable_domains = "laboratory",
+    permitted_sites = "Kilifi"
+  )
+  testthat::expect_identical(
+    res_unavail[question_id == "amr"]$readiness_status,
+    "unavailable_source"
+  )
+  testthat::expect_true(is.na(res_unavail[question_id == "amr"]$unmatched_specimens_n))
+  testthat::expect_identical(
+    res_unavail[question_id == "recruitment"]$readiness_status,
+    "ready"
+  )
+})
+
+testthat::test_that("RE24 summarise_record_changes enforces site scope and handles missing baseline", {
+  cmp <- list(
+    has_comparison = TRUE,
+    message = "Compared 3 previous vs 3 current rows: 2 change(s) detected.",
+    changes = data.table::data.table(
+      site_code = c("Kilifi", "Mbagathi"),
+      admission_id = c("A1", "B1"),
+      field = c("outcome", "outcome"),
+      previous_value = c("Alive", "Alive"),
+      current_value = c("Died", "Died"),
+      change_type = c("corrected_value", "corrected_value")
+    )
+  )
+  out <- summarise_record_changes(
+    cmp,
+    previous_cut_off = "2026-01-24",
+    current_cut_off = "2026-01-31",
+    permitted_sites = "Kilifi"
+  )
+  testthat::expect_true(out$has_comparison)
+  testthat::expect_identical(nrow(out$changes), 1L)
+  testthat::expect_identical(out$changes$site_code, "Kilifi")
+  testthat::expect_identical(
+    out$summary[change_type == "corrected_value"]$count, 1L
+  )
+
+  no_cmp <- summarise_record_changes(
+    list(has_comparison = FALSE, message = "No prior successful update.")
+  )
+  testthat::expect_false(no_cmp$has_comparison)
+  testthat::expect_match(no_cmp$message, "No prior")
+})
+
+testthat::test_that("ES07 Wave 1 dictionary labels, checkbox groups, and query guide work in chainDashboard", {
+  rel <- list(tables = list(
+    field_dictionary = data.table::data.table(
+      variable_field_name = c("wt_adm", "danger_signs"),
+      form_name = c("enrol", "enrol"),
+      form_label = c("Enrolment", "Enrolment"),
+      field_type = c("text", "checkbox"),
+      canonical_type = c("numeric", "checkbox"),
+      field_label = c("Birth weight", "Danger signs"),
+      unit = c("g", "")
+    )
+  ))
+  testthat::expect_identical(unname(dictionary_form_labels(rel)[["enrol"]]), "Enrolment")
+  testthat::expect_identical(
+    dictionary_field_label(rel$tables$field_dictionary, "wt_adm"),
+    "Birth weight (g)"
+  )
+  groups <- dictionary_checkbox_groups(rel)
+  testthat::expect_true("danger_signs" %in% names(groups))
+
+  g <- build_query_resolution_guide(list(
+    site_code = "Kilifi", record_id = "ADM-1", rule_id = "day28_conflict",
+    issue = "Conflict"
+  ))
+  testthat::expect_identical(
+    verify_query_resolution(g, data.frame(
+      site_code = "Kilifi", record_id = "ADM-1", rule_id = "day28_conflict"
+    ))$recheck_status,
+    "open"
+  )
+  testthat::expect_identical(
+    verify_query_resolution(g, data.frame())$recheck_status,
+    "resolved"
+  )
+})
+
+testthat::test_that("ES07 Wave 2 format_count_percent and explorer target/summary helpers work in chainDashboard", {
+  testthat::expect_identical(
+    format_count_percent(c(1200L, 5L, NA_integer_), c(50.0, NA_real_, 10.0)),
+    c("1,200 (50.0%)", "5", "Unavailable")
+  )
+
+  rel <- list(tables = list(
+    field_dictionary = data.table::data.table(
+      variable_field_name = c("sex_adm", "wt_adm"),
+      form_name = c("enrol", "enrol"),
+      form_label = c("Enrolment", "Enrolment"),
+      field_type = c("radio", "text"),
+      canonical_type = c("categorical", "numeric"),
+      field_label = c("Sex", "Birth weight"),
+      unit = c("", "g"),
+      validation_min = c(NA_real_, 300),
+      validation_max = c(NA_real_, 6500)
+    ),
+    choice_dictionary = data.table::data.table(
+      variable_field_name = c("sex_adm", "sex_adm"),
+      raw_code = c("1", "2"),
+      label = c("Male", "Female"),
+      choice_order = c(1L, 2L)
+    ),
+    field_evaluations = data.table::data.table(
+      record_key = c("R1", "R2", "R1", "R2"),
+      site_code = c("Kilifi", "Kilifi", "Kilifi", "Kilifi"),
+      form_name = rep("enrol", 4L),
+      variable_field_name = c("sex_adm", "sex_adm", "wt_adm", "wt_adm"),
+      raw_value = c("1", "2", "3000", "2800"),
+      evaluation_state = rep("present", 4L)
+    )
+  ))
+
+  cat_t <- prepare_codebook_categorical_target(rel, "enrol", "sex_adm", "enrol")
+  testthat::expect_true(cat_t$ok)
+  cat_s <- prepare_codebook_categorical_summary(rel, cat_t, sites = "Kilifi")
+  testthat::expect_true(cat_s$ok)
+
+  num_t <- prepare_codebook_numeric_target(rel, "enrol", "wt_adm", "enrol")
+  testthat::expect_true(num_t$ok)
+  testthat::expect_identical(num_t$bounds, c(300, 6500))
+  num_s <- prepare_codebook_numeric_summary(rel, num_t, sites = "Kilifi")
+  testthat::expect_true(num_s$ok)
+})

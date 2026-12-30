@@ -287,3 +287,18 @@ flat_visit_worklists.Rmd:
     overwrite: 'yes'
     clean: 'no'
     codecov: false
+flat_visualisations_and_flows.Rmd:
+  path: dev/reporting/flat_visualisations_and_flows.Rmd
+  state: active
+  R: R/visualisations_and_flows.R
+  tests: tests/testthat/test-visualisations_and_flows.R
+  vignettes: []
+  inflate:
+    flat_file: dev/reporting/flat_visualisations_and_flows.Rmd
+    vignette_name: .na
+    open_vignette: false
+    check: false
+    document: true
+    overwrite: 'yes'
+    clean: ask
+    codecov: false

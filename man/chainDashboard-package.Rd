@@ -25,10 +25,28 @@ by workflow:
 \code{\link[=weekly_positivity_chart]{weekly_positivity_chart()}}, \code{\link[=plot_monthly_contamination]{plot_monthly_contamination()}},
 \code{\link[=summarise_antibiotic_usage]{summarise_antibiotic_usage()}}, \code{\link[=summarise_antibiotic_days]{summarise_antibiotic_days()}},
 \code{\link[=summarise_query_overview]{summarise_query_overview()}}.
-\item \strong{Codebook variable explorers}: \code{\link[=dashboard_codebook_choices]{dashboard_codebook_choices()}},
+\item \strong{Codebook variable explorers and research readiness}:
+\code{\link[=dashboard_codebook_choices]{dashboard_codebook_choices()}}, \code{\link[=dictionary_form_labels]{dictionary_form_labels()}},
+\code{\link[=dictionary_field_label]{dictionary_field_label()}}, \code{\link[=dictionary_checkbox_groups]{dictionary_checkbox_groups()}},
+\code{\link[=prepare_codebook_categorical_target]{prepare_codebook_categorical_target()}},
+\code{\link[=prepare_codebook_categorical_summary]{prepare_codebook_categorical_summary()}},
+\code{\link[=prepare_codebook_numeric_target]{prepare_codebook_numeric_target()}}, \code{\link[=prepare_codebook_numeric_summary]{prepare_codebook_numeric_summary()}},
+\code{\link[=prepare_codebook_checkbox_target]{prepare_codebook_checkbox_target()}}, \code{\link[=prepare_codebook_checkbox_summary]{prepare_codebook_checkbox_summary()}},
+\code{\link[=format_count_percent]{format_count_percent()}},
 \code{\link[=select_codebook_variable_rows]{select_codebook_variable_rows()}}, \code{\link[=select_codebook_checkbox_rows]{select_codebook_checkbox_rows()}},
 \code{\link[=attach_codebook_split_variable]{attach_codebook_split_variable()}}, \code{\link[=summarise_codebook_numeric]{summarise_codebook_numeric()}},
-\code{\link[=summarise_codebook_categorical]{summarise_codebook_categorical()}}, \code{\link[=summarise_codebook_checkbox]{summarise_codebook_checkbox()}}.
+\code{\link[=summarise_codebook_categorical]{summarise_codebook_categorical()}}, \code{\link[=summarise_codebook_checkbox]{summarise_codebook_checkbox()}},
+\code{\link[=summarise_research_readiness]{summarise_research_readiness()}}, \code{\link[=summarise_record_changes]{summarise_record_changes()}},
+\code{\link[=build_query_resolution_guide]{build_query_resolution_guide()}}, \code{\link[=verify_query_resolution]{verify_query_resolution()}}.
+\item \strong{Plots, flow diagrams and presentation helpers}: \code{\link[=chain_plot_theme]{chain_plot_theme()}},
+\code{\link[=x_axis_text_theme]{x_axis_text_theme()}}, \code{\link[=empty_rule_plot]{empty_rule_plot()}}, \code{\link[=rule_plot]{rule_plot()}},
+\code{\link[=enrolment_trend_plot]{enrolment_trend_plot()}}, \code{\link[=enrolment_plot]{enrolment_plot()}}, \code{\link[=export_table]{export_table()}},
+\code{\link[=plot_codebook_numeric_overall]{plot_codebook_numeric_overall()}}, \code{\link[=plot_codebook_numeric_split]{plot_codebook_numeric_split()}},
+\code{\link[=plot_codebook_categorical_overall]{plot_codebook_categorical_overall()}}, \code{\link[=plot_codebook_categorical_split]{plot_codebook_categorical_split()}},
+\code{\link[=plot_codebook_checkbox_overall]{plot_codebook_checkbox_overall()}}, \code{\link[=plot_codebook_checkbox_split]{plot_codebook_checkbox_split()}},
+\code{\link[=plot_codebook_checkbox_combinations]{plot_codebook_checkbox_combinations()}}, \code{\link[=build_consort_flow_svg]{build_consort_flow_svg()}},
+\code{\link[=build_consort_flow_mermaid]{build_consort_flow_mermaid()}}, \code{\link[=summarise_visualisation_card]{summarise_visualisation_card()}},
+\code{\link[=build_setup_preview_dashboard]{build_setup_preview_dashboard()}}.
 \item \strong{Dashboard scaffolding and launching (requires Suggests: shiny)}:
 \code{\link[=chain_initialize_dashboard]{chain_initialize_dashboard()}}, \code{\link[=run_chain_dashboard]{run_chain_dashboard()}}.
 }

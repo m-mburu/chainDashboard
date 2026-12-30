@@ -1,39 +1,19 @@
 Package: chainDashboard
 Title: Study Rules and Reporting for CHAIN Dashboards
 Version: 0.0.0.9000
-Authors@R:
-    person("CHAIN Data Team", , , "chain-dashboard@example.org", role = c("aut", "cre"))
-Description: Defines reusable study metadata, rules and report inputs for
-    CHAIN dashboards. The initial development scaffold includes filter
-    validation and planned interfaces for visits, data quality, reports
-    and layouts.
+Authors@R: person("CHAIN Data Team", , , "chain-dashboard@example.org",
+        role = c("aut", "cre"))
+Description: Defines reusable study metadata, rules and report inputs
+        for CHAIN dashboards. The initial development scaffold includes
+        filter validation and planned interfaces for visits, data
+        quality, reports and layouts.
 License: file LICENSE
-Depends:
-    R (>= 4.1.0)
-Imports:
-    data.table (>= 1.15.0),
-    DBI,
-    digest,
-    graphics,
-    grDevices,
-    jsonlite,
-    readxl,
-    stats,
-    utils,
-    writexl,
-    xml2,
-    yaml
-Suggests:
-    chainDataPrep,
-    ggplot2,
-    scales,
-    bit64,
-    RSQLite,
-    rstudioapi,
-    shiny,
-    testthat (>= 3.0.0),
-    tools,
-    withr
+Depends: R (>= 4.1.0)
+Imports: chainDataPrep, data.table (>= 1.15.0), DBI, digest, ggplot2,
+        graphics, grDevices, jsonlite, readxl, scales, stats, utils,
+        writexl, xml2, yaml
+Suggests: bit64, RSQLite, rstudioapi, shiny, testthat (>= 3.0.0),
+        tools, withr
 Config/fusen/version: 0.7.2
 Config/testthat/edition: 3
 Encoding: UTF-8
