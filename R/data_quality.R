@@ -220,7 +220,12 @@ select_codebook_variable_rows <- function(eval_dt,
   }
 
   by_cols <- c("site_code", "record_key")
-  data.table::setorder(dt, site_code, record_key, repeat_instance)
+  order_cols <- if ("repeat_instance" %in% names(dt)) {
+    c("site_code", "record_key", "repeat_instance")
+  } else {
+    by_cols
+  }
+  data.table::setorderv(dt, order_cols)
   out <- dt[!duplicated(dt, by = by_cols, fromLast = TRUE)]
   data.table::setkey(out, NULL)
   data.table::setcolorder(out, c(by_cols, setdiff(names(out), by_cols)))
@@ -256,8 +261,18 @@ summarise_codebook_numeric <- function(eval_rows,
   hi <- if (length(bounds) >= 2L) suppressWarnings(as.numeric(bounds[[2L]])) else NA_real_
 
   sub <- data.table::copy(data.table::as.data.table(eval_rows))
-  if (!(group_col %in% names(sub))) {
+  if (is.null(group_col) || !length(group_col) ||
+      is.na(group_col[[1L]]) || !nzchar(trimws(as.character(group_col[[1L]])))) {
     group_col <- "site_code"
+  } else {
+    group_col <- as.character(group_col[[1L]])
+  }
+  if (!(group_col %in% names(sub))) {
+    stop(
+      "Requested grouping column '", group_col,
+      "' is absent from eval_rows.",
+      call. = FALSE
+    )
   }
   sub[, .grp := as.character(get(group_col))]
   sub[is.na(.grp) | !nzchar(.grp), .grp := "Missing / unrecorded"]
@@ -336,21 +351,28 @@ attach_codebook_split_variable <- function(eval_rows,
   out <- data.table::copy(data.table::as.data.table(eval_rows))
   if (!nrow(out)) {
     out[, split_group := character()]
+    attr(out, "split_status") <- "available"
     return(out)
   }
 
   if (is.null(split_var) || !nzchar(split_var) || identical(split_var, "site_code")) {
     out[, split_group := as.character(site_code)]
     out[is.na(split_group) | !nzchar(split_group), split_group := missing_label]
-    return(out)
-  }
-
-  if (is.null(eval_dt) || !is.data.frame(eval_dt) || !nrow(eval_dt)) {
-    out[, split_group := missing_label]
+    attr(out, "split_status") <- "available"
     return(out)
   }
 
   target_var <- as.character(split_var)[[1L]]
+  if (is.null(eval_dt) || !is.data.frame(eval_dt) || !nrow(eval_dt)) {
+    out[, split_group := missing_label]
+    attr(out, "split_status") <- "unavailable"
+    attr(out, "split_reason") <- paste0(
+      "Requested split variable '", target_var,
+      "' is unavailable because field_evaluations is empty."
+    )
+    return(out)
+  }
+
   active_sites <- unique(out$site_code)
   sp <- if (!is.null(split_form) && nzchar(split_form)) {
     select_codebook_variable_rows(
@@ -362,7 +384,12 @@ attach_codebook_split_variable <- function(eval_rows,
     ]
     if (nrow(sub_all) > 0L) {
       by_cols <- c("site_code", "record_key")
-      data.table::setorder(sub_all, site_code, record_key, repeat_instance)
+      order_cols <- if ("repeat_instance" %in% names(sub_all)) {
+        c("site_code", "record_key", "repeat_instance")
+      } else {
+        by_cols
+      }
+      data.table::setorderv(sub_all, order_cols)
       sub_all <- sub_all[!duplicated(sub_all, by = by_cols, fromLast = TRUE)]
       data.table::setcolorder(
         sub_all, c(by_cols, setdiff(names(sub_all), by_cols))
@@ -375,6 +402,11 @@ attach_codebook_split_variable <- function(eval_rows,
 
   if (is.null(sp) || !nrow(sp)) {
     out[, split_group := missing_label]
+    attr(out, "split_status") <- "unavailable"
+    attr(out, "split_reason") <- paste0(
+      "Requested split variable '", target_var,
+      "' is unavailable for the selected records."
+    )
     return(out)
   }
 
@@ -413,6 +445,7 @@ attach_codebook_split_variable <- function(eval_rows,
     all.x = TRUE, sort = FALSE
   )
   out[is.na(split_group) | !nzchar(split_group), split_group := missing_label]
+  attr(out, "split_status") <- "available"
   out
 }
 
@@ -441,6 +474,12 @@ summarise_codebook_categorical <- function(eval_rows,
   total_ans <- .ord <- NULL
 
   sub <- data.table::copy(data.table::as.data.table(eval_rows))
+  if (is.null(group_col) || !length(group_col) ||
+      is.na(group_col[[1L]]) || !nzchar(trimws(as.character(group_col[[1L]])))) {
+    group_col <- "site_code"
+  } else {
+    group_col <- as.character(group_col[[1L]])
+  }
   if (!nrow(sub)) {
     empty_ov <- data.table::data.table(
       raw_code = character(), label = character(),
@@ -462,7 +501,11 @@ summarise_codebook_categorical <- function(eval_rows,
   }
 
   if (!(group_col %in% names(sub))) {
-    group_col <- "site_code"
+    stop(
+      "Requested grouping column '", group_col,
+      "' is absent from eval_rows.",
+      call. = FALSE
+    )
   }
   sub[, .grp := as.character(get(group_col))]
   sub[is.na(.grp) | !nzchar(.grp), .grp := "Missing / unrecorded"]

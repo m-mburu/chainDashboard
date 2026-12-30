@@ -899,6 +899,7 @@ format_study_rules_csv <- function(rules_view, path = NULL) {
     safe[[nm]] <- sanitise_cell(safe[[nm]])
   }
 
+  csv_lines <- character()
   con <- textConnection("csv_lines", "w", local = TRUE)
   on.exit(close(con), add = TRUE)
   utils::write.csv(safe, file = con, row.names = FALSE, na = "")

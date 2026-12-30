@@ -9,9 +9,9 @@ flat_codebook_checkbox.Rmd:
     vignette_name: .na
     open_vignette: false
     check: false
-    document: true
+    document: false
     overwrite: 'yes'
-    clean: ask
+    clean: 'no'
     codecov: false
 flat_dashboard_spec.Rmd:
   path: dev/metadata/flat_dashboard_spec.Rmd
@@ -24,9 +24,9 @@ flat_dashboard_spec.Rmd:
     vignette_name: .na
     open_vignette: false
     check: false
-    document: true
+    document: false
     overwrite: 'yes'
-    clean: ask
+    clean: 'no'
     codecov: false
 flat_dashboard_study.Rmd:
   path: dev/flat_dashboard_study.Rmd
@@ -41,7 +41,7 @@ flat_dashboard_study.Rmd:
     check: false
     document: true
     overwrite: 'yes'
-    clean: ask
+    clean: false
     codecov: false
 flat_data_quality.Rmd:
   path: dev/quality/flat_data_quality.Rmd
@@ -144,9 +144,9 @@ flat_rule_engine.Rmd:
     vignette_name: .na
     open_vignette: false
     check: false
-    document: true
+    document: false
     overwrite: 'yes'
-    clean: ask
+    clean: 'no'
     codecov: false
 flat_rule_inputs.Rmd:
   path: dev/rules/flat_rule_inputs.Rmd
@@ -189,9 +189,9 @@ flat_rule_templates.Rmd:
     vignette_name: .na
     open_vignette: false
     check: false
-    document: true
+    document: false
     overwrite: 'yes'
-    clean: ask
+    clean: 'no'
     codecov: false
 flat_rule_workbook.Rmd:
   path: dev/metadata/flat_rule_workbook.Rmd
@@ -221,7 +221,7 @@ flat_run_dashboard.Rmd:
     check: false
     document: true
     overwrite: 'yes'
-    clean: ask
+    clean: false
     codecov: false
 flat_study_monitoring.Rmd:
   path: dev/study_monitoring/flat_study_monitoring.Rmd
@@ -238,9 +238,9 @@ flat_study_monitoring.Rmd:
     vignette_name: .na
     open_vignette: false
     check: false
-    document: true
+    document: false
     overwrite: 'yes'
-    clean: ask
+    clean: 'no'
     codecov: false
 flat_study_rule_repository.Rmd:
   path: dev/repositories/flat_study_rule_repository.Rmd
@@ -253,9 +253,9 @@ flat_study_rule_repository.Rmd:
     vignette_name: .na
     open_vignette: false
     check: false
-    document: true
+    document: false
     overwrite: 'yes'
-    clean: ask
+    clean: 'no'
     codecov: false
 flat_usage.Rmd:
   path: dev/usage/flat_usage.Rmd

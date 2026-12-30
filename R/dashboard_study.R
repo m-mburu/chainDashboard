@@ -445,19 +445,17 @@ chain_initialize_dashboard <- function(app_dir,
     stop("Supply one existing app_dir.", call. = FALSE)
   }
   root <- normalizePath(app_dir, winslash = "/", mustWork = TRUE)
-  required <- c(
-    "app.R", "shared/manifest-builder.R", "shared/package-backend.R",
-    "shared/release-engine.R", "shared/rules-source.R",
-    "shared/card-evaluator.R", "shared/table-evaluator.R",
-    "shared/card-dependencies.R", "shared/explorer-reactives.R",
-    "shared/card-reactives.R", "shared/flow-diagram.R",
-    "shared/visualisations.R", "shared/study-loader.R",
-    "shared/filter-builder.R", "shared/configured-release.R",
-    "shared/ui.R", "shared/server.R"
-  )
-  missing <- required[!utils::file_test("-f", file.path(root, required))]
+  missing <- character()
+  if (!utils::file_test("-f", file.path(root, "app.R"))) {
+    missing <- c(missing, "app.R")
+  }
+  shared_dir <- file.path(root, "shared")
+  if (!dir.exists(shared_dir) ||
+      length(list.files(shared_dir, pattern = "\\.R$")) == 0L) {
+    missing <- c(missing, "shared/")
+  }
   if (length(missing)) {
-    stop("Missing ProposedShiny files: ", paste(missing, collapse = ", "))
+    stop("Missing CHAIN dashboard app files: ", paste(missing, collapse = ", "))
   }
   if (!is.character(study_id) || length(study_id) != 1L ||
       is.na(study_id) ||

@@ -840,3 +840,23 @@ testthat::test_that(
     )
   }
 )
+
+testthat::test_that("ES09 compare_rule_catalogues classifies exact, changed, extra and missing cards", {
+  mk <- function(id, title = "T") {
+    data.frame(
+      section = "Home", view_id = "v1", view_title = "Home",
+      card_id = id, card_title = title, type = "total",
+      dataset = "daily", date_field = "date_enrol",
+      where = "", fields = "n", note = "",
+      stringsAsFactors = FALSE
+    )
+  }
+  cur <- rbind(mk("c1", "A"), mk("c2", "B"), mk("c3", "C"))
+  drf <- rbind(mk("c1", "A"), mk("c2", "B2"), mk("c4", "D"))
+  cmp <- compare_rule_catalogues(drf, cur)
+  testthat::expect_identical(cmp[card_id == "c1", status], "matched_exact")
+  testthat::expect_identical(cmp[card_id == "c2", status], "matched_changed")
+  testthat::expect_identical(cmp[card_id == "c2", changed_fields], "card_title")
+  testthat::expect_identical(cmp[card_id == "c3", status], "missing_in_draft")
+  testthat::expect_identical(cmp[card_id == "c4", status], "extra_in_draft")
+})

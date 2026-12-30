@@ -13,8 +13,11 @@ workflows that you inspected.
 
 1. Derive the expected result from a small synthetic case.
 2. Check the prepared keys, the rule placement and the permitted rows in the file.
-3. Use the [Posit review checks](posit/guide.md) for the affected areas.
-4. Locate the first difference. Check whether the change introduced it.
+3. Flag active imports from `archive/`, unapproved protocol assumptions in
+   `config/study.yml`, unnecessary `@export` tags, or downstream paths inside
+   shared packages.
+4. Use the [Posit review checks](posit/guide.md) for the affected areas, locate
+   the first difference and verify whether the change introduced it.
 5. Report the effect, file, line, test case and smallest safe correction.
 
 Group related symptoms. Give priority to disclosure and incorrect counts.

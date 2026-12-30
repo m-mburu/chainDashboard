@@ -512,7 +512,7 @@ study_rule_templates <- function(weekly = c("prepared", "selected_days"),
   )
   out <- data.table::rbindlist(cards)
   if (!is.null(packs)) {
-    out <- out[pack %in% packs]
+    out <- out[out$pack %in% packs]
   }
   out
 }
@@ -1599,4 +1599,90 @@ preview_template_pack <- function(packs,
       is_compatible = nrow(compatible_df) > 0L && nrow(incompatible_dt) == 0L
     )
   )
+}
+
+#' Compare a generated draft rule catalogue against a current rules.csv (ES09)
+#'
+#' Checks every card across the 11 canonical `rules.csv` columns and
+#' classifies each card as `matched_exact`, `matched_changed`,
+#' `extra_in_draft`, or `missing_in_draft`.
+#'
+#' @param draft_rules Validated 11-column data frame of generated draft rules.
+#' @param current_rules Validated 11-column data frame from `rules.csv`.
+#' @return A `data.table` with `card_id`, `status`, `current_type`,
+#'   `current_dataset`, and `changed_fields`.
+#' @export
+#'
+compare_rule_catalogues <- function(draft_rules, current_rules) {
+  cols <- c(
+    "section", "view_id", "view_title", "card_id", "card_title",
+    "type", "dataset", "date_field", "where", "fields", "note"
+  )
+  all_ids <- unique(c(current_rules$card_id, draft_rules$card_id))
+  if (!length(all_ids)) {
+    return(data.table::data.table(
+      card_id = character(),
+      status = character(),
+      current_type = character(),
+      current_dataset = character(),
+      changed_fields = character()
+    ))
+  }
+  rows <- lapply(all_ids, function(cid) {
+    in_cur <- cid %in% current_rules$card_id
+    in_drf <- cid %in% draft_rules$card_id
+    if (in_cur && !in_drf) {
+      r <- current_rules[current_rules$card_id == cid, , drop = FALSE][1L, ]
+      return(data.table::data.table(
+        card_id = cid,
+        status = "missing_in_draft",
+        current_type = as.character(r$type),
+        current_dataset = as.character(r$dataset),
+        changed_fields = ""
+      ))
+    }
+    if (!in_cur && in_drf) {
+      r <- draft_rules[draft_rules$card_id == cid, , drop = FALSE][1L, ]
+      return(data.table::data.table(
+        card_id = cid,
+        status = "extra_in_draft",
+        current_type = as.character(r$type),
+        current_dataset = as.character(r$dataset),
+        changed_fields = ""
+      ))
+    }
+    c_row <- current_rules[current_rules$card_id == cid, , drop = FALSE][1L, ]
+    d_row <- draft_rules[draft_rules$card_id == cid, , drop = FALSE][1L, ]
+    diffs <- cols[vapply(cols, function(col) {
+      !identical(as.character(c_row[[col]]), as.character(d_row[[col]]))
+    }, logical(1L))]
+    data.table::data.table(
+      card_id = cid,
+      status = if (length(diffs) == 0L) "matched_exact" else "matched_changed",
+      current_type = as.character(c_row$type),
+      current_dataset = as.character(c_row$dataset),
+      changed_fields = paste(diffs, collapse = ", ")
+    )
+  })
+  data.table::rbindlist(rows, use.names = TRUE)
+}
+
+#' Read the prepared tables for rule previews
+#'
+#' Use the same release reader for both pilots. The preview needs only
+#' the prepared tables and can skip the codebook.
+#'
+#' @param prepared_dir Directory with prepared tables or a release.
+#' @return Named list of prepared tables.
+#' @export
+#'
+load_prepared_rule_tables <- function(prepared_dir) {
+  if (!requireNamespace("chainDataPrep", quietly = TRUE)) {
+    stop("Install chainDataPrep to read the prepared tables.", call. = FALSE)
+  }
+  chainDataPrep::read_prepared_or_release(
+    prepared_dir = prepared_dir,
+    include_codebook = FALSE,
+    rebuild_codebook_tables = FALSE
+  )$tables
 }

@@ -199,9 +199,12 @@ select_codebook_checkbox_rows <- function(eval_dt,
   }
 
   by_cols <- c("site_code", "record_key", "variable_field_name")
-  data.table::setorder(
-    dt, site_code, record_key, variable_field_name, repeat_instance
-  )
+  order_cols <- if ("repeat_instance" %in% names(dt)) {
+    c("site_code", "record_key", "variable_field_name", "repeat_instance")
+  } else {
+    by_cols
+  }
+  data.table::setorderv(dt, order_cols)
   out <- dt[!duplicated(dt, by = by_cols, fromLast = TRUE)]
   data.table::setkey(out, NULL)
   data.table::setcolorder(out, c(by_cols, setdiff(names(out), by_cols)))
@@ -288,11 +291,21 @@ summarise_codebook_checkbox <- function(eval_rows,
   }
 
   sub <- data.table::copy(data.table::as.data.table(eval_rows))
+  if (is.null(group_col) || !length(group_col) ||
+      is.na(group_col[[1L]]) || !nzchar(trimws(as.character(group_col[[1L]])))) {
+    group_col <- "site_code"
+  } else {
+    group_col <- as.character(group_col[[1L]])
+  }
   if (!nrow(sub)) {
     return(make_empty())
   }
   if (!(group_col %in% names(sub))) {
-    group_col <- "site_code"
+    stop(
+      "Requested grouping column '", group_col,
+      "' is absent from eval_rows.",
+      call. = FALSE
+    )
   }
 
   sub[, .grp := as.character(get(group_col))]
@@ -317,6 +330,11 @@ summarise_codebook_checkbox <- function(eval_rows,
     checkbox_groups[[target_key]]
   } else {
     NULL
+  }
+  # A derived label for one question must keep its separate option codes.
+  # Only an explicit group of binary fields uses the field name as a code.
+  if (isTRUE(spec$single_question)) {
+    spec <- NULL
   }
   collapse_other <- isTRUE(spec$collapse_other)
 

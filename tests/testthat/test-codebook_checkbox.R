@@ -75,6 +75,15 @@ testthat::test_that("summarise_codebook_checkbox handles Pattern A multi-choice 
     rows, choices_dt = choices, target_id = "final_diag",
     denominator = "answered"
   )
+  # A codebook default for one field must preserve both coded answers.
+  target <- "final_diag"
+  derived <- list()
+  derived[[target]] <- list(fields = target, single_question = TRUE)
+  derived_answer <- summarise_codebook_checkbox(
+    rows, choices_dt = choices, target_id = target,
+    checkbox_groups = derived, denominator = "answered"
+  )
+  testthat::expect_equal(derived_answer$overall, res_ans$overall)
   testthat::expect_identical(res_ans$overall$item_label, c("Sepsis", "Meningitis"))
   testthat::expect_identical(res_ans$overall$n, c(2L, 1L))
   testthat::expect_equal(res_ans$overall$percent_records, c(100.0, 50.0))
@@ -203,4 +212,13 @@ testthat::test_that("select_codebook_checkbox_rows preserves ties, sites, option
   testthat::expect_identical(nrow(blank_res$combinations), 0L)
   testthat::expect_identical(blank_res$summary$all_blank_n, 1L)
   testthat::expect_identical(blank_res$summary$answered_n, 0L)
+
+  # FDC09: explicit absent group_col stops rather than falling back to site.
+  testthat::expect_error(
+    summarise_codebook_checkbox(
+      blank_dt, target_id = "abx", checkbox_groups = groups,
+      group_col = "split_group"
+    ),
+    "split_group"
+  )
 })

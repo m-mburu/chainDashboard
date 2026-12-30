@@ -254,6 +254,13 @@ run_chain_dashboard <- function(study_name,
     Sys.unsetenv("CHAIN_LAUNCH_RULE_SOURCE")
   }
 
+  if (!requireNamespace("shiny", quietly = TRUE)) {
+    stop(
+      "Install the 'shiny' package to launch CHAIN dashboards.",
+      call. = FALSE
+    )
+  }
+
   invisible(shiny::runApp(
     appDir = app_root,
     host = host,

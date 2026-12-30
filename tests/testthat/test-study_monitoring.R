@@ -736,3 +736,70 @@ testthat::test_that("daily and selected-week enrolment helpers match both study 
   testthat::expect_equal(nrow(wk_whole_tue), 0L)
   testthat::expect_equal(wk_whole_mon$enrolled_n, c(3L, 1L))
 })
+
+testthat::test_that("ES09 shared microbiology card summarisers compute totals, organisms and monthly rates", {
+  wk <- data.table::data.table(
+    site_code = c("Kilifi", "Kilifi", "CGTRH", "Total"),
+    specimens_valid_n = c(10L, 10L, 0L, 20L),
+    positive_n = c(2L, 3L, 0L, 5L),
+    pathogen_n = c(1L, 2L, NA_integer_, 3L)
+  )
+  tot <- summarise_culture_site_totals(wk)
+  testthat::expect_false("Total" %in% tot$site_code)
+  testthat::expect_identical(tot[site_code == "Kilifi", positivity], "25.0%")
+  testthat::expect_identical(tot[site_code == "CGTRH", positivity], "Unavailable")
+
+  iso <- data.table::data.table(
+    site_code = c("Kilifi", "Kilifi", "Kilifi"),
+    isolate_id = c("I1", "I2", "I3"),
+    specimen_id = c("S1", "S1", "S2"),
+    species_full_name = c("E. coli", "E. coli", ""),
+    organism_class = c("Pathogen", "Pathogen", NA_character_)
+  )
+  org <- summarise_organisms_by_site(iso)
+  testthat::expect_identical(org$species_full_name, c("E. coli", "Unidentified"))
+  testthat::expect_identical(org$isolates_n, c(2L, 1L))
+  testthat::expect_identical(org$specimens_n, c(1L, 1L))
+
+  mon <- summarise_contamination_monthly(
+    data.table::data.table(month = as.Date("2026-05-01"), rate = c(4.5, NA_real_)),
+    site_label = "Kilifi"
+  )
+  testthat::expect_identical(mon$contamination_pct, c("4.5%", "Unavailable"))
+  testthat::expect_identical(mon$site_code, c("Kilifi", "Kilifi"))
+})
+
+testthat::test_that("Positivity pools counts and leaves a gap for missing weeks", {
+  testthat::skip_if_not_installed("ggplot2")
+  testthat::skip_if_not_installed("scales")
+  weekly <- data.table::data.table(
+    site_code = c("A", "B", "Total", "A"),
+    week_start = as.Date("2026-01-05") + c(0, 0, 0, 14),
+    specimens_valid_n = c(1L, 9L, 10L, 0L),
+    positive_n = c(1L, 1L, 10L, 0L)
+  )
+  chart <- weekly_positivity_chart(weekly)
+  testthat::expect_equal(chart$data$positivity, c(0.2, NA, NA))
+})
+
+testthat::test_that("Months with no cultures keep an unknown rate", {
+  daily <- data.table::data.table(
+    date_collect = as.Date(c("2026-01-11", "2026-01-12", "2026-03-21")),
+    specimens_n = c(2L, 8L, 0L),
+    contaminant_isolates_n = c(1L, 0L, 0L)
+  )
+  monthly <- monthly_contamination(daily)
+  testthat::expect_equal(monthly$rate, c(10, NA, NA))
+  testthat::expect_equal(nrow(monthly_contamination(daily[0])), 0L)
+})
+
+testthat::test_that("Repeated prescriptions count one child and two slots", {
+  rows <- data.table::data.table(
+    study_number = c("A", "A", "B"),
+    drug_name = c("Penicillin", "Penicillin", "Gentamicin"),
+    drug_day = c(2, 2, NA_real_)
+  )
+  usage <- summarise_antibiotic_usage(rows)
+  testthat::expect_equal(usage$prescribed_label, rep("1 (50.0%)", 2L))
+  testthat::expect_equal(summarise_antibiotic_days(rows)$slots_n, 2L)
+})

@@ -756,3 +756,58 @@ testthat::test_that("quality rates show the permitted denominator", {
   counts$present[1] <- 4L
   testthat::expect_error(chain_quality_report(counts, "01"), "counts")
 })
+
+testthat::test_that("FDC09 codebook summaries reject absent group_col and preserve repeat counts", {
+  # Two visits for record 01 at site A and one visit at site B -> 2 distinct
+  # (site_code, record_key) pairs, latest repeat kept regardless of row order.
+  eval_dt <- data.table::data.table(
+    form_name = rep("adm", 3L),
+    variable_field_name = rep("wt", 3L),
+    site_code = c("A", "A", "B"),
+    record_key = c("01", "01", "01"),
+    repeat_instance = c(1L, 2L, 1L),
+    raw_value = c("2500", "3100", "2800"),
+    evaluation_state = rep("present", 3L)
+  )
+
+  sel <- select_codebook_variable_rows(eval_dt, "adm", "wt")
+  testthat::expect_identical(nrow(sel), 2L)
+  testthat::expect_identical(sel[site_code == "A", raw_value], "3100")
+
+  sel_rev <- select_codebook_variable_rows(
+    eval_dt[rev(seq_len(nrow(eval_dt)))], "adm", "wt"
+  )
+  testthat::expect_identical(sel_rev, sel)
+
+  # Restricting to site A keeps only site A.
+  sel_a <- select_codebook_variable_rows(eval_dt, "adm", "wt", sites = "A")
+  testthat::expect_identical(nrow(sel_a), 1L)
+  testthat::expect_identical(sel_a$site_code, "A")
+
+  # Absent repeat_instance column still works without error.
+  no_rep <- data.table::copy(eval_dt)
+  no_rep[, repeat_instance := NULL]
+  testthat::expect_identical(
+    nrow(select_codebook_variable_rows(no_rep, "adm", "wt")), 2L
+  )
+
+  # Absent requested group_col must fail instead of falling back to site_code.
+  testthat::expect_error(
+    summarise_codebook_numeric(sel, group_col = "split_group"),
+    "split_group"
+  )
+  testthat::expect_error(
+    summarise_codebook_categorical(sel, group_col = "split_group"),
+    "split_group"
+  )
+
+  # Omitted group_col defaults to site_code.
+  num_default <- summarise_codebook_numeric(sel, group_col = NULL)
+  testthat::expect_identical(names(num_default$summary)[[1L]], "site_code")
+
+  # Requesting an unknown split variable marks split_status = "unavailable".
+  sp_bad <- attach_codebook_split_variable(
+    sel, eval_dt = eval_dt, split_var = "missing_split"
+  )
+  testthat::expect_identical(attr(sp_bad, "split_status"), "unavailable")
+})

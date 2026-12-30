@@ -132,6 +132,66 @@ monitoring_period_dates <- function(reporting_period) {
   list(start_date = start_date, end_date = end_date)
 }
 
+#' Pool blood culture counts into collection months
+#'
+#' @param rows Site-day counts after applying site and collection date filters.
+#' @return A data.table with one row per month and the historical rate per
+#'   100 blood cultures. Months without cultures have a missing rate.
+#' @export
+#'
+monthly_contamination <- function(rows) {
+  month <- date_collect <- rate <- specimens_n <- contaminant_isolates_n <- NULL
+  daily <- data.table::as.data.table(rows)
+
+  # Pool counts before division so each culture has the same weight.
+  monthly <- daily[, list(
+    specimens_n = sum(specimens_n),
+    contaminant_isolates_n = sum(contaminant_isolates_n)
+  ), by = list(month = as.Date(format(date_collect, "%Y-%m-01")))]
+
+  if (nrow(monthly)) {
+    month_grid <- data.table::data.table(
+      month = seq(min(monthly$month), max(monthly$month), by = "month")
+    )
+    monthly <- monthly[month_grid, on = "month"]
+  }
+
+  monthly[, rate := data.table::fifelse(
+    specimens_n > 0L, 100 * contaminant_isolates_n / specimens_n, NA_real_
+  )]
+  monthly
+}
+
+#' Plot the historical monthly contamination rate
+#'
+#' @param monthly Output of `monthly_contamination()`.
+#' @param scope_label Sites included in the chart.
+#' @return A ggplot of contaminant isolates per 100 blood cultures.
+#' @export
+#'
+plot_monthly_contamination <- function(monthly, scope_label) {
+  if (!requireNamespace("ggplot2", quietly = TRUE)) {
+    stop("Install ggplot2 to draw the contamination trend.", call. = FALSE)
+  }
+  if (!any(!is.na(monthly$rate))) {
+    return(ggplot2::ggplot() + ggplot2::theme_void() +
+      ggplot2::labs(title = "No blood cultures in the selected dates"))
+  }
+
+  month <- rate <- segment <- NULL
+  trend <- data.table::copy(data.table::as.data.table(monthly))
+  trend[, segment := data.table::rleid(is.na(rate))]
+  ggplot2::ggplot(trend, ggplot2::aes(month, rate, group = segment)) +
+    ggplot2::geom_line(colour = "#176078", linewidth = 0.8, na.rm = TRUE) +
+    ggplot2::geom_point(colour = "#176078", na.rm = TRUE) +
+    ggplot2::scale_x_date(date_labels = "%b %Y", date_breaks = "3 months") +
+    ggplot2::labs(
+      x = "Collection month", y = "Contaminant isolates per 100 cultures",
+      subtitle = scope_label
+    ) +
+    ggplot2::theme_minimal(base_size = 12)
+}
+
 utils::globalVariables(c(
   ".", ".N", ":=", "consented", "date_enrol", "eligible", "eligible_denominator",
   "enrolled", "enrolment_date", "enrolment_rate", "month",
@@ -304,6 +364,186 @@ summarise_admission_population <- function(rows,
   list(
     selected = selected, cells = data.table::rbindlist(cells), bands = bands
   )
+}
+
+#' Count prescribed slots per treatment day and antibiotic
+#'
+#' @param rows Site-filtered treatment days with decoded drug names.
+#' @return One row per recorded day and drug. Missing days are excluded.
+#' @export
+#'
+summarise_antibiotic_days <- function(rows) {
+  drug_day <- drug_name <- NULL
+  dt <- data.table::as.data.table(rows)
+  dt[
+    !is.na(drug_day) & !is.na(drug_name) & nzchar(drug_name),
+    list(slots_n = .N), by = list(drug_day, drug_name)
+  ]
+}
+
+#' Summarise prescribed discharge antibiotics and mean treatment duration
+#'
+#' Counts distinct neonates (`study_number`) prescribed each antibiotic as a
+#' proportion of all neonates with at least one recorded discharge antibiotic
+#' in the selected site scope, and computes the mean days prescribed with a
+#' two-sided 95% Student-t confidence interval over non-missing durations.
+#'
+#' @param rows Site-filtered treatment days with study_number, drug_name
+#'   and drug_day. Decode study-specific slots before calling this function.
+#' @return A `data.table` with `drug_label`, `prescribed_label`, and
+#'   `mean_days_ci`, ordered by descending neonates prescribed with
+#'   `"Other (specified)"` placed last.
+#' @export
+#'
+summarise_antibiotic_usage <- function(rows) {
+  empty_out <- data.table::data.table(
+    drug_label = character(),
+    prescribed_label = character(),
+    mean_days_ci = character()
+  )
+  if (!is.data.frame(rows) || !nrow(rows)) {
+    return(empty_out)
+  }
+
+  drug_label <- study_number <- drug_name <- drug_day <- NULL
+  is_other <- neonates_n <- pct <- mean_days_ci <- prescribed_label <- NULL
+  dt <- data.table::copy(data.table::as.data.table(rows))
+  dt[, drug_label := as.character(drug_name)]
+  dt <- dt[!is.na(study_number) & nzchar(as.character(study_number))]
+  denom_n <- data.table::uniqueN(dt$study_number)
+  if (!denom_n) {
+    return(empty_out)
+  }
+
+  # One duration gives a mean. A confidence interval needs two or more.
+  format_mean_ci <- function(days) {
+    valid <- as.numeric(days)
+    valid <- valid[is.finite(valid)]
+    n_days <- length(valid)
+    if (n_days == 0L) {
+      return("Unavailable")
+    }
+    avg <- mean(valid)
+    if (n_days == 1L) {
+      return(sprintf("%.2f (n=1)", avg))
+    }
+    se <- stats::sd(valid) / sqrt(n_days)
+    margin <- stats::qt(0.975, df = n_days - 1L) * se
+    sprintf("%.2f (%.2f\u2013%.2f)", avg, avg - margin, avg + margin)
+  }
+
+  summary_dt <- dt[, list(
+    neonates_n = data.table::uniqueN(study_number),
+    mean_days_ci = format_mean_ci(drug_day)
+  ), by = drug_label]
+
+  summary_dt[, pct := 100 * neonates_n / denom_n]
+  summary_dt[, prescribed_label := sprintf(
+    "%s (%.1f%%)",
+    format(neonates_n, big.mark = ",", trim = TRUE),
+    pct
+  )]
+  summary_dt[, is_other := drug_label %in% c(
+    "Other (specified)", "Unspecified"
+  )]
+  data.table::setorder(summary_dt, is_other, -neonates_n, drug_label)
+
+  summary_dt[, list(drug_label, prescribed_label, mean_days_ci)]
+}
+
+#' Summarise blood-culture totals and positivity rate by site (ES09)
+#'
+#' Aggregates site-week culture counts into one row per site excluding any
+#' pre-computed `"Total"` row, reporting `"Unavailable"` when no valid
+#' specimen count exists.
+#'
+#' @param rows Site-scoped `culture_by_site_week` data frame or `data.table`.
+#' @return A `data.table` keyed by `site_code` with `known_n`, `positive_n`,
+#'   `negative_n`, `pathogen_n`, `weeks_with_results`, and `positivity`.
+#' @export
+#'
+summarise_culture_site_totals <- function(rows) {
+  site_code <- specimens_valid_n <- positive_n <- pathogen_n <- NULL
+  known_n <- positivity <- NULL
+  dt <- data.table::as.data.table(rows)
+  totals <- dt[site_code != "Total", {
+    known <- !is.na(specimens_valid_n) & !is.na(positive_n)
+    list(
+      known_n = sum(specimens_valid_n[known]),
+      positive_n = sum(positive_n[known]),
+      negative_n = sum(specimens_valid_n[known] - positive_n[known]),
+      pathogen_n = if (all(is.na(pathogen_n))) {
+        NA_integer_
+      } else {
+        sum(pathogen_n, na.rm = TRUE)
+      },
+      weeks_with_results = sum(specimens_valid_n[known] > 0L)
+    )
+  }, keyby = site_code]
+  totals[, positivity := data.table::fifelse(
+    known_n > 0L,
+    sprintf("%.1f%%", 100 * positive_n / known_n),
+    "Unavailable"
+  )]
+  totals
+}
+
+#' Summarise isolated organisms by site, species and organism class (ES09)
+#'
+#' Counts distinct isolates and distinct specimens per `(site_code,
+#' species_full_name, organism_class)`, replacing blank species or classes
+#' with explicit `"Unidentified"` / `"Unclassified"` labels.
+#'
+#' @param rows Site-scoped isolate register data frame or `data.table`.
+#' @return A `data.table` ordered by `site_code`, descending `isolates_n`,
+#'   and `species_full_name`.
+#' @export
+#'
+summarise_organisms_by_site <- function(rows) {
+  species_full_name <- organism_class <- isolate_id <- specimen_id <- NULL
+  site_code <- isolates_n <- NULL
+  dt <- data.table::copy(data.table::as.data.table(rows))
+  dt[
+    is.na(species_full_name) | !nzchar(species_full_name),
+    species_full_name := "Unidentified"
+  ]
+  dt[
+    is.na(organism_class) | !nzchar(organism_class),
+    organism_class := "Unclassified"
+  ]
+  organisms <- dt[, .(
+    isolates_n = data.table::uniqueN(isolate_id, na.rm = TRUE),
+    specimens_n = data.table::uniqueN(specimen_id, na.rm = TRUE)
+  ), by = .(site_code, species_full_name, organism_class)]
+  data.table::setorder(organisms, site_code, -isolates_n, species_full_name)
+  organisms
+}
+
+#' Format monthly contamination rates for dashboard tables (ES09)
+#'
+#' Adds a formatted month label, scope label, and percentage string
+#' (`"Unavailable"` when `rate` is non-finite) to a monthly contamination
+#' summary table.
+#'
+#' @param monthly Data frame with `month` (`Date`) and `rate` (numeric).
+#' @param site_label Single character label describing the active site scope.
+#' @return A formatted `data.table`.
+#' @export
+#'
+summarise_contamination_monthly <- function(monthly,
+                                            site_label = "All sites") {
+  site_code <- month <- contamination_pct <- rate <- NULL
+  tbl <- data.table::copy(data.table::as.data.table(monthly))
+  tbl[, `:=`(
+    site_code = as.character(site_label[[1L]]),
+    month = format(as.Date(month), "%b %Y"),
+    contamination_pct = data.table::fifelse(
+      is.finite(rate),
+      sprintf("%.1f%%", rate),
+      "Unavailable"
+    )
+  )]
+  tbl
 }
 
 #' Summarise daily enrolments by site for a verified counting key
@@ -1465,4 +1705,64 @@ summarise_weekly_screening <- function(
   }
 
   screening_week
+}
+
+#' Draw weekly culture positivity for the sites in scope
+#'
+#' @param rows Released site-week rows after the week-start filter.
+#' @param scope_label Label for the sites included in the chart.
+#' @return One line for the selected sites. Weeks without known results leave
+#'   a gap.
+#' @export
+#'
+weekly_positivity_chart <- function(rows, scope_label = "All sites in scope") {
+  if (!requireNamespace("ggplot2", quietly = TRUE) ||
+      !requireNamespace("scales", quietly = TRUE)) {
+    stop("Install ggplot2 and scales to draw weekly positivity.", call. = FALSE)
+  }
+  week_start <- segment <- positivity <- site_code <- NULL
+  specimens_valid_n <- positive_n <- NULL
+  rows <- data.table::as.data.table(rows)
+  blank <- ggplot2::ggplot() + ggplot2::theme_void()
+  if (!nrow(rows)) {
+    return(blank + ggplot2::annotate(
+      "text", x = 0, y = 0, label = "No weeks match these filters."
+    ))
+  }
+
+  # Pool counts within each week so each specimen contributes equally.
+  pooled <- rows[site_code != "Total" &
+    !is.na(specimens_valid_n) & !is.na(positive_n), list(
+    specimens_valid_n = sum(specimens_valid_n),
+    positive_n = sum(positive_n)
+  ), by = week_start]
+
+  # Keep weeks without results in the date grid so the line breaks there.
+  week_grid <- data.table::data.table(
+    week_start = seq(min(rows$week_start), max(rows$week_start), by = "week")
+  )
+  weeks <- pooled[week_grid, on = "week_start"]
+  weeks[, positivity := data.table::fifelse(
+    specimens_valid_n > 0L, positive_n / specimens_valid_n, NA_real_
+  )]
+  if (all(is.na(weeks$positivity))) {
+    return(blank + ggplot2::annotate(
+      "text", x = 0, y = 0, label = "No known culture results for these weeks."
+    ))
+  }
+  weeks[, segment := data.table::rleid(is.na(positivity))]
+
+  ggplot2::ggplot(
+    weeks,
+    ggplot2::aes(x = week_start, y = positivity, group = segment)
+  ) +
+    ggplot2::geom_line(colour = "#176078", linewidth = 0.8, na.rm = TRUE) +
+    ggplot2::geom_point(colour = "#176078", size = 1.3, na.rm = TRUE) +
+    ggplot2::scale_y_continuous(
+      labels = scales::label_percent(), limits = c(0, 1)
+    ) +
+    ggplot2::labs(
+      x = "Week starting", y = "Positive cultures", subtitle = scope_label
+    ) +
+    ggplot2::theme_minimal(base_size = 11)
 }

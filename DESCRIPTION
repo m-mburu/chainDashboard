@@ -18,16 +18,19 @@ Imports:
     grDevices,
     jsonlite,
     readxl,
-    rstudioapi,
-    shiny,
     stats,
     utils,
     writexl,
     xml2,
     yaml
 Suggests:
+    chainDataPrep,
+    ggplot2,
+    scales,
     bit64,
     RSQLite,
+    rstudioapi,
+    shiny,
     testthat (>= 3.0.0),
     tools,
     withr

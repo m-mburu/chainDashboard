@@ -1165,7 +1165,7 @@ ui_preview_sites <- function(controls) {
 #' List the role of each supported UI constructor
 #'
 #' @return A named character vector used by extraction and validation.
-#' @export
+#' @noRd
 #'
 ui_rule_roles <- function() {
   c(
