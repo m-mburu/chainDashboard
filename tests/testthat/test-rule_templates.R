@@ -860,3 +860,35 @@ testthat::test_that("ES09 compare_rule_catalogues classifies exact, changed, ext
   testthat::expect_identical(cmp[card_id == "c3", status], "missing_in_draft")
   testthat::expect_identical(cmp[card_id == "c4", status], "extra_in_draft")
 })
+
+testthat::test_that("TM02 summarise_indicator_total distinguishes 0, NA, incomplete, and empty", {
+  # Three zeros -> complete 0.
+  z <- summarise_indicator_total(c(0, 0, 0))
+  testthat::expect_identical(z$total, 0)
+  testthat::expect_identical(z$completeness, "complete")
+  testthat::expect_identical(z$display, "0")
+
+  # Three NAs -> Unavailable.
+  m <- summarise_indicator_total(c(NA_real_, NA_real_, NA_real_))
+  testthat::expect_true(is.na(m$total))
+  testthat::expect_identical(m$completeness, "unavailable")
+  testthat::expect_identical(m$display, "Unavailable")
+
+  # 3, NA, 4 -> 7 labelled incomplete.
+  inc <- summarise_indicator_total(c(3, NA_real_, 4))
+  testthat::expect_identical(inc$total, 7)
+  testthat::expect_identical(inc$missing_n, 1L)
+  testthat::expect_identical(inc$completeness, "incomplete")
+  testthat::expect_true(grepl("incomplete", inc$display, fixed = TRUE))
+
+  # Empty selection -> No matching records.
+  emp <- summarise_indicator_total(numeric())
+  testthat::expect_true(is.na(emp$total))
+  testthat::expect_identical(emp$completeness, "empty")
+  testthat::expect_identical(emp$display, "No matching records")
+
+  # Excludes precomputed Total rows.
+  with_tot <- summarise_indicator_total(c(3, 4, 7), site_col = c("Kilifi", "Mbagathi", "Total"))
+  testthat::expect_identical(with_tot$total, 7)
+  testthat::expect_identical(with_tot$known_n, 2L)
+})

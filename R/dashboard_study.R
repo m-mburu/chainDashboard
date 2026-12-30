@@ -1027,6 +1027,227 @@ resolve_prepared_dashboard_tables <- function(prepared) {
   out
 }
 
+#' Export an allow-listed standalone Shiny study folder ZIP (SZ04 / SZ05 / SZ08)
+#'
+#' Packages `<study_id>/` from a setup draft's `dashboard/` directory into a
+#' standalone ZIP ready to extract under `chainShiny/studies/` on a review
+#' branch. Copies only allow-listed files (`settings.yml`, `rules.csv`,
+#' `filters.csv`, starter tests, `.gitignore`, and the 9-step handover
+#' `README.md`) and excludes the Shiny app, `shared/`, `.git/`, other studies,
+#' caches, secrets, and generated reports.
+#'
+#' @param draft_dir Path to the study setup draft directory containing
+#'   `dashboard/rules.csv` and `dashboard/settings.yml`.
+#' @param zip_file Destination `.zip` file path.
+#' @param study_id Optional canonical study ID (defaults to `study_definition.yml`
+#'   or `basename(draft_dir)`).
+#' @param study_title Optional study title (defaults to `settings.yml` `title`).
+#' @param config_version Optional 12-character configuration version matching
+#'   the paired RStudio project ZIP.
+#' @param pending_decisions Optional character vector of unfinished steps.
+#' @param training_only Logical; when `TRUE`, marks the README as training-only.
+#' @return Invisibly a list with `zip_file`, `study_id`,
+#'   `configuration_version`, and `files`.
+#' @export
+#'
+export_dashboard_study_zip <- function(draft_dir,
+                                       zip_file,
+                                       study_id = NULL,
+                                       study_title = NULL,
+                                       config_version = NULL,
+                                       pending_decisions = character(),
+                                       training_only = FALSE) {
+  if (!dir.exists(draft_dir)) {
+    stop("Setup draft directory not found: ", draft_dir, call. = FALSE)
+  }
+  def_path <- file.path(draft_dir, "config", "study_definition.yml")
+  def <- if (file.exists(def_path)) {
+    yaml::read_yaml(def_path, eval.expr = FALSE)
+  } else {
+    list()
+  }
+
+  sid <- tolower(trimws(as.character(
+    study_id %||% def$study_id %||% sub("-data-management$", "", basename(draft_dir))
+  )))
+  if (!nzchar(sid) || !grepl("^[a-z][a-z0-9_-]*$", sid) ||
+      sid %in% c("shared", "studies", "tests", "dev", "www")) {
+    stop("Invalid or reserved study_id for Shiny study export: ", sid,
+         call. = FALSE)
+  }
+
+  dash_src <- file.path(draft_dir, "dashboard")
+  rules_src <- file.path(dash_src, "rules.csv")
+  settings_src <- file.path(dash_src, "settings.yml")
+  filters_src <- file.path(dash_src, "filters.csv")
+
+  if (!file.exists(rules_src) || nzchar(Sys.readlink(rules_src))) {
+    stop(
+      "Cannot export Shiny study '", sid,
+      "': missing dashboard/rules.csv. Confirm mappings in Step 4 first.",
+      call. = FALSE
+    )
+  }
+  if (!file.exists(settings_src) || nzchar(Sys.readlink(settings_src))) {
+    stop(
+      "Cannot export Shiny study '", sid,
+      "': missing dashboard/settings.yml. Confirm mappings in Step 4 first.",
+      call. = FALSE
+    )
+  }
+
+  # Validate settings.yml and rules.csv before staging any ZIP (SZ04 / SZ05).
+  settings_cfg <- yaml::read_yaml(settings_src, eval.expr = FALSE)
+  validate_dashboard_settings(settings_cfg, source = settings_src)
+  rules_df <- read_study_rules_csv(rules_src)
+  if (!is.data.frame(rules_df) || nrow(rules_df) == 0L) {
+    stop(
+      "Cannot export Shiny study '", sid,
+      "': dashboard/rules.csv contains zero cards.",
+      call. = FALSE
+    )
+  }
+
+  title_val <- as.character(
+    study_title %||% settings_cfg$title %||% def$study_title %||% sid
+  )
+  ver_val <- trimws(as.character(config_version %||% ""))
+  if (!nzchar(ver_val)) {
+    ver_val <- substr(study_rules_checksum(rules_df), 1L, 12L)
+  }
+  is_train <- isTRUE(training_only) || isTRUE(def$training_only)
+
+  stage_root <- tempfile("chain-shiny-zip-")
+  dir.create(stage_root, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(stage_root, recursive = TRUE, force = TRUE), add = TRUE)
+
+  study_dest <- file.path(stage_root, sid)
+  dir.create(file.path(study_dest, "tests"), recursive = TRUE, showWarnings = FALSE)
+  dir.create(file.path(study_dest, "data", "prepared"), recursive = TRUE, showWarnings = FALSE)
+  dir.create(file.path(study_dest, "data", "reports"), recursive = TRUE, showWarnings = FALSE)
+
+  # Copy ONLY explicitly allow-listed files (SZ05 / TM05).
+  file.copy(rules_src, file.path(study_dest, "rules.csv"), overwrite = TRUE)
+  file.copy(settings_src, file.path(study_dest, "settings.yml"), overwrite = TRUE)
+  if (file.exists(filters_src) && !nzchar(Sys.readlink(filters_src))) {
+    file.copy(filters_src, file.path(study_dest, "filters.csv"), overwrite = TRUE)
+  } else {
+    writeLines(
+      "card_id,control,field,op",
+      file.path(study_dest, "filters.csv")
+    )
+  }
+
+  writeLines(
+    c(
+      "# Keep prepared releases, reports, caches, and local secrets out of Git.",
+      "data/prepared/*",
+      "!data/prepared/.gitkeep",
+      "data/reports/*",
+      "!data/reports/.gitkeep",
+      "*.rds",
+      "*.rda",
+      "*.html",
+      "*.pdf",
+      ".env"
+    ),
+    file.path(study_dest, ".gitignore")
+  )
+  writeLines(character(), file.path(study_dest, "data", "prepared", ".gitkeep"))
+  writeLines(character(), file.path(study_dest, "data", "reports", ".gitkeep"))
+
+  writeLines(
+    c(
+      paste0("# Smoke check for Shiny study '", sid, "'"),
+      "study_dir <- normalizePath(file.path(dirname(sys.frame(1)$ofile %||% '.'), '..'), mustWork = FALSE)",
+      "cfg <- yaml::read_yaml(file.path(study_dir, 'settings.yml'), eval.expr = FALSE)",
+      "chainDashboard::validate_dashboard_settings(cfg, source = file.path(study_dir, 'settings.yml'))",
+      "rules <- chainDashboard::read_study_rules_csv(file.path(study_dir, 'rules.csv'))",
+      "stopifnot(nrow(rules) > 0L)"
+    ),
+    file.path(study_dest, "tests", "test-dashboard.R")
+  )
+
+  # Flag missing laboratory cards if monitor_laboratory was enabled in draft.
+  pend <- as.character(pending_decisions %||% character())
+  if (isTRUE(def$modules$monitor_laboratory$enabled) &&
+      !any(grepl("lab", rules_df$dataset, ignore.case = TRUE))) {
+    pend <- unique(c(
+      pend,
+      "Laboratory module enabled: add or verify KIDMS laboratory cards in rules.csv."
+    ))
+  }
+  pending_lines <- if (length(pend) > 0L) {
+    c("## Pending decisions", paste0("- ", pend), "")
+  } else {
+    character()
+  }
+  training_banner <- if (is_train) {
+    c(
+      "> **Training draft only:** Use only for practice; do not publish to live workers.",
+      ""
+    )
+  } else {
+    character()
+  }
+
+  readme_lines <- c(
+    paste0("# ", title_val, " (`", sid, "`) - Shiny Study Folder"),
+    "",
+    paste0("- **Study ID:** `", sid, "`"),
+    paste0("- **Configuration version:** `", ver_val, "`"),
+    paste0("- **Cards in rules.csv:** ", nrow(rules_df)),
+    paste0("- **Paired data management project:** `", sid, "-data-management/`"),
+    "",
+    training_banner,
+    pending_lines,
+    "## Handover steps (RStudio Server to GitHub review)",
+    "",
+    paste0("1. Upload `", sid, "-data-management.zip` to a new CHAIN RStudio Server directory."),
+    paste0("2. Extract it and open `", sid, "-data-management.Rproj`. Review `config/study.yml`, dictionaries, and mappings."),
+    "3. Check your local `chainShiny` checkout for unsaved work and update the agreed base branch.",
+    paste0("4. Create a review branch and extract `", sid, "-shiny.zip` under `studies/` once."),
+    paste0("5. If `studies/", sid, "/` already exists, stop and compare it privately before merging edits."),
+    "6. Set the local dashboard path and run the fictional example before connecting any live sources.",
+    paste0("7. Compare prepared counts, report, and dashboard. Confirm both READMEs show configuration version `", ver_val, "`."),
+    "8. Inspect the named source files and `git diff --cached` in each repository.",
+    "9. Push each review branch to its approved GitHub repository and link the two review requests."
+  )
+  writeLines(readme_lines, file.path(study_dest, "README.md"))
+
+  out_zip <- normalizePath(zip_file, winslash = "/", mustWork = FALSE)
+  dir.create(dirname(out_zip), recursive = TRUE, showWarnings = FALSE)
+  if (file.exists(out_zip)) {
+    unlink(out_zip)
+  }
+
+  old_wd <- getwd()
+  on.exit(setwd(old_wd), add = TRUE)
+  setwd(stage_root)
+  entries <- list.files(".", recursive = TRUE, all.files = TRUE, no.. = TRUE)
+  entries <- sort(entries[!dir.exists(entries)])
+
+  # Reject any forbidden file before zipping (SZ05 / TM05).
+  bad <- entries[grepl("\\.(rds|rda|RData|env|log|html|pdf)$|cron\\.yml$|study_definition\\.yml$", entries, ignore.case = TRUE)]
+  if (length(bad) > 0L) {
+    stop("Forbidden file in Shiny study export: ", paste(bad, collapse = ", "),
+         call. = FALSE)
+  }
+
+  status <- utils::zip(zipfile = out_zip, files = entries, flags = "-r9Xq")
+  if (!identical(as.integer(status), 0L) || !file.exists(out_zip)) {
+    unlink(out_zip)
+    stop("Failed to build Shiny study zip archive.", call. = FALSE)
+  }
+
+  invisible(list(
+    zip_file = out_zip,
+    study_id = sid,
+    configuration_version = ver_val,
+    files = entries
+  ))
+}
+
 #' Summarise selected sites without adding percentages
 #'
 #' Start with one row per site. Only declared counts contribute to totals.
@@ -1093,4 +1314,94 @@ summarise_study_sites <- function(rows, fields, additive, sites = NULL,
     selected[[field]] <- fraction
   }
   selected[, fields, with = FALSE]
+}
+
+#' Validate a CHAIN dashboard `settings.yml` configuration (SY01)
+#'
+#' Checks top-level, `manifest`, and `dashboard` keys against the supported
+#' declarative schema so mistyped YAML keys fail fast with a plain-language
+#' error instead of silently falling back to wrong defaults.
+#'
+#' @param config Parsed `settings.yml` list (from `yaml::read_yaml()`).
+#' @param source Optional file path or label included in error messages.
+#' @return The validated `config` list, invisibly.
+#' @export
+#'
+validate_dashboard_settings <- function(config, source = "settings.yml") {
+  if (!is.list(config)) {
+    stop(
+      "Dashboard settings in ", source, " must be a YAML mapping.",
+      call. = FALSE
+    )
+  }
+  if (!is.character(config$title) || length(config$title) != 1L ||
+      is.na(config$title) || !nzchar(trimws(config$title))) {
+    stop(
+      "Check 'title' in ", source, ": provide one non-empty study title.",
+      call. = FALSE
+    )
+  }
+  if (!is.character(config$start) || length(config$start) != 1L ||
+      !config$start %in% c("tables", "project", "release")) {
+    stop(
+      "Check 'start' in ", source,
+      ": expected one of 'tables', 'project', or 'release'.",
+      call. = FALSE
+    )
+  }
+
+  allowed_top <- c(
+    "title", "start", "time_zone", "status_label", "rules_from",
+    "db_project_dir", "canonical_study_id", "default_folder",
+    "allow_legacy_cards", "standalone", "shared_adapter", "sidebar",
+    "report", "reports", "dashboard", "manifest", "controls", "patterns",
+    "project_modules", "flow_module", "charts", "global", "sections",
+    "legacy_sql_process_selection"
+  )
+  allowed_manifest <- c(
+    "custom_heights", "drilldowns", "extra_plots", "extra_short_plots",
+    "extra_tables", "extra_view_controls", "no_projection_plots",
+    "return_fields_by_type", "searchable_reports",
+    "dated_custom_types", "site_only_custom_types"
+  )
+  allowed_dashboard <- c(
+    "additive", "all_sites_label", "card_review", "checkbox_groups",
+    "clinical_bounds", "default_disch_all", "default_form",
+    "default_cat_var", "default_num_var", "adm_disch_forms",
+    "exclude_total_rules", "curve_excluded_sites", "trace_anchors",
+    "population", "extra_numeric_fields", "facet_by_site", "form_labels",
+    "isolate_register", "legacy_sql_card_review", "maternal_excluded_sites",
+    "neonatal_profile", "optional_fields", "population_table", "profile",
+    "query_overview", "query_targets", "sample_controls", "split_choices",
+    "unavailable_plots"
+  )
+
+  check_keys <- function(block, allowed, block_name) {
+    if (is.null(block)) {
+      return(invisible(NULL))
+    }
+    if (!is.list(block)) {
+      stop(
+        "Section '", block_name, "' in ", source, " must be a YAML mapping.",
+        call. = FALSE
+      )
+    }
+    nms <- names(block)
+    unknown <- setdiff(nms[nzchar(nms)], allowed)
+    if (length(unknown) > 0L) {
+      stop(
+        "Unknown key(s) in ", block_name, " of ", source, ": ",
+        paste(unknown, collapse = ", "),
+        ". Check spelling against the supported settings.yml schema.",
+        call. = FALSE
+      )
+    }
+    invisible(NULL)
+  }
+
+  check_keys(config, allowed_top, "top-level")
+  check_keys(config$manifest, allowed_manifest, "manifest")
+  check_keys(config$dashboard, allowed_dashboard, "dashboard")
+
+  invisible(config)
 }

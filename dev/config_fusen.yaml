@@ -40,8 +40,8 @@ flat_dashboard_study.Rmd:
     open_vignette: false
     check: false
     document: true
-    overwrite: 'yes'
-    clean: false
+    overwrite: ask
+    clean: ask
     codecov: false
 flat_data_quality.Rmd:
   path: dev/quality/flat_data_quality.Rmd
@@ -189,9 +189,9 @@ flat_rule_templates.Rmd:
     vignette_name: .na
     open_vignette: false
     check: false
-    document: false
-    overwrite: 'yes'
-    clean: 'no'
+    document: true
+    overwrite: ask
+    clean: ask
     codecov: false
 flat_rule_workbook.Rmd:
   path: dev/metadata/flat_rule_workbook.Rmd

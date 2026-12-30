@@ -456,3 +456,109 @@ testthat::test_that(
     )
   }
 )
+
+testthat::test_that("validate_dashboard_settings accepts valid YAML and rejects mistyped keys", {
+  ok_cfg <- list(
+    title = "Maternal Trial",
+    start = "release",
+    canonical_study_id = "trial_maternal",
+    allow_legacy_cards = TRUE,
+    manifest = list(
+      dated_custom_types = c("custom_trend"),
+      site_only_custom_types = c("custom_summary")
+    ),
+    dashboard = list(
+      default_form = "maternal_enrolment",
+      default_cat_var = "delivery_mode",
+      default_num_var = "maternal_age_years",
+      adm_disch_forms = c("Maternal enrolment", "Maternal discharge"),
+      exclude_total_rules = c("enrolment_daily"),
+      curve_excluded_sites = list(maternal_curve = c("CGTRH")),
+      clinical_bounds = list(maternal_age_years = c(12, 55)),
+      trace_anchors = list(
+        enrolment_by_site_day = list(section = "Daily", anchor = "#daily")
+      ),
+      population = list(
+        subsets = list(all = "All deliveries"),
+        compare_by = list(site = "Site")
+      )
+    )
+  )
+  testthat::expect_identical(validate_dashboard_settings(ok_cfg), ok_cfg)
+
+  bad_dash <- ok_cfg
+  bad_dash$dashboard$clinicl_bounds <- list(a = c(1, 2))
+  testthat::expect_error(
+    validate_dashboard_settings(bad_dash),
+    "clinicl_bounds"
+  )
+
+  bad_man <- ok_cfg
+  bad_man$manifest$dated_custm_types <- "x"
+  testthat::expect_error(
+    validate_dashboard_settings(bad_man),
+    "dated_custm_types"
+  )
+
+  bad_top <- ok_cfg
+  bad_top$start <- "invalid_mode"
+  testthat::expect_error(
+    validate_dashboard_settings(bad_top),
+    "start"
+  )
+})
+
+testthat::test_that("export_dashboard_study_zip exports allow-listed Shiny folder and blocks missing rules", {
+  root <- tempfile("sz04-test-")
+  dir.create(file.path(root, "dashboard"), recursive = TRUE)
+  dir.create(file.path(root, "config"), recursive = TRUE)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+
+  yaml::write_yaml(
+    list(study_id = "trial_zip", study_title = "Trial ZIP"),
+    file.path(root, "config", "study_definition.yml")
+  )
+  yaml::write_yaml(
+    list(title = "Trial ZIP", start = "release"),
+    file.path(root, "dashboard", "settings.yml")
+  )
+
+  # Missing rules.csv stops with a plain-language recovery message and no partial ZIP.
+  z_bad <- file.path(root, "trial_zip-shiny.zip")
+  testthat::expect_error(
+    export_dashboard_study_zip(root, z_bad),
+    "missing dashboard/rules.csv"
+  )
+  testthat::expect_false(file.exists(z_bad))
+
+  # Valid rules.csv exports only allow-listed files and ignores planted caches/HTML.
+  rules <- data.frame(
+    section = "Home",
+    view_id = "home_headlines",
+    view_title = "Overview",
+    card_id = "enrolled_total",
+    card_title = "Enrolled",
+    type = "headline_sum",
+    dataset = "enrolment_by_site_day",
+    date_field = "date_enrol",
+    where = "",
+    fields = "enrolled_n=Enrolled",
+    note = "Total enrolled.",
+    stringsAsFactors = FALSE
+  )
+  write_study_rules_csv(rules, file.path(root, "dashboard", "rules.csv"))
+  writeLines("secret", file.path(root, "dashboard", "cache.rds"))
+  writeLines("<html>bad</html>", file.path(root, "dashboard", "preview.html"))
+
+  z_ok <- file.path(root, "trial_zip-shiny.zip")
+  res <- export_dashboard_study_zip(root, z_ok, config_version = "abc123def456")
+  testthat::expect_true(file.exists(z_ok))
+  testthat::expect_identical(res$configuration_version, "abc123def456")
+  listed <- utils::unzip(z_ok, list = TRUE)$Name
+  testthat::expect_true("trial_zip/rules.csv" %in% listed)
+  testthat::expect_true("trial_zip/settings.yml" %in% listed)
+  testthat::expect_true("trial_zip/filters.csv" %in% listed)
+  testthat::expect_true("trial_zip/README.md" %in% listed)
+  testthat::expect_true("trial_zip/.gitignore" %in% listed)
+  testthat::expect_false(any(grepl("cache\\.rds|preview\\.html|shared/", listed)))
+})

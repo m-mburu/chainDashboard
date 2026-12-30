@@ -1300,6 +1300,76 @@ chain_build_study_rules <- function(prepared_dir,
   )
 }
 
+#' Summarise an indicator total while distinguishing zero, missing, and incomplete (TM02)
+#'
+#' Computes a known total from scoped values after excluding precomputed
+#' `"Total"` rows, returning explicit completeness metadata so three `NA`s
+#' report `"Unavailable"`, `c(3, NA, 4)` reports `7` labelled incomplete,
+#' `c(0, 0, 0)` reports `0`, and empty inputs report `"No matching records"`.
+#'
+#' @param values Numeric (or coercible) vector of scoped row values.
+#' @param site_col Optional character vector of site codes aligned with
+#'   `values`; rows equal to `"Total"` are excluded before summing.
+#' @param expected_n Optional integer count of expected rows when known.
+#' @return Named list with `total`, `known_n`, `missing_n`, `expected_n`,
+#'   `completeness` (`"empty"`, `"unavailable"`, `"incomplete"`, `"complete"`),
+#'   and `display`.
+#' @export
+#'
+summarise_indicator_total <- function(values,
+                                      site_col = NULL,
+                                      expected_n = NULL) {
+  vals <- as.numeric(values)
+  if (!is.null(site_col)) {
+    keep <- is.na(site_col) | trimws(as.character(site_col)) != "Total"
+    vals <- vals[keep]
+  }
+  n_rows <- length(vals)
+  if (n_rows == 0L) {
+    return(list(
+      total = NA_real_,
+      known_n = 0L,
+      missing_n = 0L,
+      expected_n = as.integer(expected_n %||% 0L),
+      completeness = "empty",
+      display = "No matching records"
+    ))
+  }
+  miss_n <- sum(is.na(vals))
+  known_n <- n_rows - miss_n
+  exp_n <- as.integer(expected_n %||% n_rows)
+
+  if (known_n == 0L) {
+    return(list(
+      total = NA_real_,
+      known_n = 0L,
+      missing_n = as.integer(miss_n),
+      expected_n = exp_n,
+      completeness = "unavailable",
+      display = "Unavailable"
+    ))
+  }
+  tot <- sum(vals, na.rm = TRUE)
+  if (miss_n > 0L || known_n < exp_n) {
+    return(list(
+      total = tot,
+      known_n = as.integer(known_n),
+      missing_n = as.integer(miss_n),
+      expected_n = exp_n,
+      completeness = "incomplete",
+      display = sprintf("%s (incomplete: %d missing)", format(tot, big.mark = ","), miss_n)
+    ))
+  }
+  list(
+    total = tot,
+    known_n = as.integer(known_n),
+    missing_n = 0L,
+    expected_n = exp_n,
+    completeness = "complete",
+    display = format(tot, big.mark = ",")
+  )
+}
+
 #' Preview selected rule template packs without changing approved rules
 #'
 #' Checks one or more RG01 template packs against a study's loaded tables,
@@ -1502,10 +1572,17 @@ preview_template_pack <- function(packs,
     if (identical(card_type, "total")) {
       fld <- trimws(as.character(row$fields[[1L]]))
       fld <- strsplit(fld, "=", fixed = TRUE)[[1L]][[1L]]
-      tot <- if (nrow(work) > 0L) sum(as.numeric(work[[fld]]), na.rm = TRUE) else 0
+      tot_res <- summarise_indicator_total(
+        values = if (nrow(work) > 0L) work[[fld]] else numeric(),
+        site_col = if ("site_code" %in% names(work)) work$site_code else NULL
+      )
       previews[[cid]] <- list(
         kind = "total",
-        total = tot,
+        total = tot_res$total,
+        known_n = tot_res$known_n,
+        missing_n = tot_res$missing_n,
+        completeness = tot_res$completeness,
+        display = tot_res$display,
         n_rows = nrow(work)
       )
     } else if (identical(card_type, "enrolment_curve")) {
