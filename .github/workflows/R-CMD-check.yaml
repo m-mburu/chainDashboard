@@ -65,65 +65,48 @@ jobs:
 
   R-CMD-check-almalinux9:
     runs-on: ubuntu-latest
-    name: almalinux-9 (release)
+    name: almalinux-9 (EPEL R)
     container:
       image: almalinux:9
 
     env:
       GITHUB_PAT: ${{ secrets.CHAINDATAPREP_PAT || secrets.GITHUB_TOKEN }}
-      R_KEEP_PKG_SOURCE: yes
+      R_KEEP_PKG_SOURCE: 'yes'
 
     steps:
-      - name: Install AlmaLinux 9 base tools, EPEL/CRB and R
+      - name: Install EPEL R and system dependencies
         run: |
-          dnf install -y dnf-plugins-core epel-release git tar which sudo
+          dnf install -y dnf-plugins-core epel-release
           dnf config-manager --set-enabled crb
-          dnf install -y R gcc-c++ make pkgconf-pkg-config \
-            libcurl-devel openssl-devel libxml2-devel \
+          dnf install -y R glibc-langpack-en gcc-c++ make pkgconf-pkg-config \
+            git tar which sudo findutils zip unzip zstd \
+            libcurl-devel openssl-devel libxml2-devel libicu-devel \
+            mariadb-connector-c-devel sqlite-devel ghostscript qpdf \
             freetype-devel fribidi-devel harfbuzz-devel \
-            libpng-devel libjpeg-turbo-devel libtiff-devel \
-            sqlite-devel qpdf
+            libpng-devel libjpeg-turbo-devel libtiff-devel
+          cat /etc/almalinux-release
+          locale -a | grep -Fxi en_US.utf8
+          R --version
 
       - uses: actions/checkout@v6
 
       - uses: r-lib/actions/setup-pandoc@v2
 
-      - name: Install R dependencies on AlmaLinux 9
-        shell: Rscript {0}
-        run: |
-          options(
-            repos = c(
-              CRAN = "https://packagemanager.posit.co/cran/__linux__/rhel9/latest"
-            ),
-            HTTPUserAgent = sprintf(
-              "R/%s R (%s)",
-              getRversion(),
-              paste(
-                getRversion(),
-                R.version[["platform"]],
-                R.version[["arch"]],
-                R.version[["os"]]
-              )
-            )
-          )
-          install.packages(
-            "pak",
-            repos = sprintf(
-              "https://r-lib.github.io/p/pak/stable/%s/%s/%s",
-              .Platform$pkgType,
-              R.Version()$os,
-              R.Version()$arch
-            )
-          )
-          pak::local_install_dev_deps(upgrade = FALSE)
-          pak::pkg_install("rcmdcheck", upgrade = FALSE)
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          install-r: false
+          use-public-rspm: false
 
-      - name: Run R CMD check on AlmaLinux 9
-        shell: Rscript {0}
-        run: |
-          rcmdcheck::rcmdcheck(
-            args = c("--no-manual"),
-            build_args = c("--no-manual"),
-            error_on = "warning",
-            check_dir = "check"
-          )
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: |
+            any::rcmdcheck
+            any::pkgload
+            any::rmarkdown
+          needs: check
+          cache-version: almalinux-9
+
+      - uses: r-lib/actions/check-r-package@v2
+        with:
+          upload-snapshots: true
+          build_args: 'c("--no-manual", "--compact-vignettes=gs+qpdf")'
