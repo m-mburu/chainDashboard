@@ -3,15 +3,15 @@ flat_codebook_checkbox.Rmd:
   state: active
   R: R/codebook_checkbox.R
   tests: tests/testthat/test-codebook_checkbox.R
-  vignettes: []
+  vignettes: vignettes/get-started.Rmd
   inflate:
     flat_file: dev/quality/flat_codebook_checkbox.Rmd
-    vignette_name: .na
+    vignette_name: Get started
     open_vignette: false
     check: false
-    document: false
+    document: true
     overwrite: 'yes'
-    clean: 'no'
+    clean: ask
     codecov: false
 flat_dashboard_spec.Rmd:
   path: dev/metadata/flat_dashboard_spec.Rmd
@@ -292,10 +292,10 @@ flat_visualisations_and_flows.Rmd:
   state: active
   R: R/visualisations_and_flows.R
   tests: tests/testthat/test-visualisations_and_flows.R
-  vignettes: []
+  vignettes: vignettes/get-started.Rmd
   inflate:
     flat_file: dev/reporting/flat_visualisations_and_flows.Rmd
-    vignette_name: .na
+    vignette_name: Get started
     open_vignette: false
     check: false
     document: true

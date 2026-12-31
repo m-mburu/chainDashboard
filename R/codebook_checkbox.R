@@ -338,76 +338,13 @@ summarise_codebook_checkbox <- function(eval_rows,
   }
   collapse_other <- isTRUE(spec$collapse_other)
 
-  # Build lookup from (variable_field_name, raw_code) to item label.
-  ch_dt <- if (is.data.frame(choices_dt) && nrow(choices_dt) > 0L &&
-               all(c("variable_field_name", "raw_code", "label") %in%
-                   names(choices_dt))) {
-    data.table::as.data.table(choices_dt)[
-      variable_field_name %in% unique(sub$variable_field_name)
-    ]
-  } else {
-    data.table::data.table(
-      variable_field_name = character(),
-      raw_code = character(),
-      label = character()
-    )
-  }
-  if (nrow(ch_dt) > 0L) {
-    ch_dt <- data.table::copy(ch_dt)
-    ch_dt[, .key := paste(
-      as.character(variable_field_name),
-      trimws(as.character(raw_code)),
-      sep = "\r"
-    )]
-    label_map <- stats::setNames(as.character(ch_dt$label), ch_dt$.key)
-  } else {
-    label_map <- character()
-  }
-
-  # Expand ticked rows into one row per (record, selected option).
-  ticked <- sub[is_row_ticked == TRUE]
-  if (nrow(ticked) > 0L) {
-    split_codes <- strsplit(ticked$.raw_clean, ";", fixed = TRUE)
-    lens <- lengths(split_codes)
-    expanded <- data.table::data.table(
-      .uid = rep(ticked$.uid, lens),
-      .grp = rep(ticked$.grp, lens),
-      variable_field_name = rep(ticked$variable_field_name, lens),
-      raw_code = trimws(unlist(split_codes, use.names = FALSE))
-    )
-    expanded <- expanded[nzchar(raw_code)]
-    lookup_key <- paste(
-      expanded$variable_field_name, expanded$raw_code, sep = "\r"
-    )
-    mapped <- unname(label_map[lookup_key])
-    expanded[, item_label := data.table::fifelse(
-      !is.na(mapped) & nzchar(mapped),
-      mapped,
-      if (!is.null(spec)) variable_field_name else raw_code
-    )]
-    if (collapse_other) {
-      expanded[
-        grepl("^other\\b", item_label, ignore.case = TRUE),
-        item_label := "Other (specified)"
-      ]
-    }
-    expanded[, item_code := if (!is.null(spec)) {
-      data.table::fifelse(
-        item_label == "Other (specified)", "other", variable_field_name
-      )
-    } else {
-      raw_code
-    }]
-    # Deduplicate (record, item_label) so collapsed Other slots count once.
-    expanded <- unique(expanded, by = c(".uid", "item_label"))
-  } else {
-    expanded <- data.table::data.table(
-      .uid = character(),
-      .grp = character(),
-      item_code = character(),
-      item_label = character()
-    )
-  }
+  # Stage 1: expand ticked choices, map dictionary labels, and deduplicate.
+  expanded <- .expand_checkbox_selections(
+    sub = sub,
+    choices_dt = choices_dt,
+    spec = spec,
+    collapse_other = collapse_other
+  )
 
   # Collapse evaluations to one status row per distinct record.
   # Precomputing state flags before grouping enables data.table C GForce sums.
@@ -538,4 +475,79 @@ summarise_codebook_checkbox <- function(eval_rows,
     combinations = combinations,
     summary = summary_dt
   )
+}
+
+#' Expand ticked checkbox selections and map dictionary labels (AU12 stage 1)
+#'
+#' @noRd
+#'
+.expand_checkbox_selections <- function(sub, choices_dt, spec, collapse_other) {
+  .key <- is_row_ticked <- raw_code <- item_label <- item_code <- NULL
+  variable_field_name <- NULL
+
+  ch_dt <- if (is.data.frame(choices_dt) && nrow(choices_dt) > 0L &&
+               all(c("variable_field_name", "raw_code", "label") %in%
+                   names(choices_dt))) {
+    data.table::as.data.table(choices_dt)[
+      variable_field_name %in% unique(sub$variable_field_name)
+    ]
+  } else {
+    data.table::data.table(
+      variable_field_name = character(),
+      raw_code = character(),
+      label = character()
+    )
+  }
+  label_map <- if (nrow(ch_dt) > 0L) {
+    ch_dt <- data.table::copy(ch_dt)
+    ch_dt[, .key := paste(
+      as.character(variable_field_name),
+      trimws(as.character(raw_code)),
+      sep = "\r"
+    )]
+    stats::setNames(as.character(ch_dt$label), ch_dt$.key)
+  } else {
+    character()
+  }
+
+  ticked <- sub[is_row_ticked == TRUE]
+  if (nrow(ticked) == 0L) {
+    return(data.table::data.table(
+      .uid = character(),
+      .grp = character(),
+      item_code = character(),
+      item_label = character()
+    ))
+  }
+
+  split_codes <- strsplit(ticked$.raw_clean, ";", fixed = TRUE)
+  lens <- lengths(split_codes)
+  expanded <- data.table::data.table(
+    .uid = rep(ticked$.uid, lens),
+    .grp = rep(ticked$.grp, lens),
+    variable_field_name = rep(ticked$variable_field_name, lens),
+    raw_code = trimws(unlist(split_codes, use.names = FALSE))
+  )
+  expanded <- expanded[nzchar(raw_code)]
+  lookup_key <- paste(expanded$variable_field_name, expanded$raw_code, sep = "\r")
+  mapped <- unname(label_map[lookup_key])
+  expanded[, item_label := data.table::fifelse(
+    !is.na(mapped) & nzchar(mapped),
+    mapped,
+    if (!is.null(spec)) variable_field_name else raw_code
+  )]
+  if (collapse_other) {
+    expanded[
+      grepl("^other\\b", item_label, ignore.case = TRUE),
+      item_label := "Other (specified)"
+    ]
+  }
+  expanded[, item_code := if (!is.null(spec)) {
+    data.table::fifelse(
+      item_label == "Other (specified)", "other", variable_field_name
+    )
+  } else {
+    raw_code
+  }]
+  unique(expanded, by = c(".uid", "item_label"))
 }

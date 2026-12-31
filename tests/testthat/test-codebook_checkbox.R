@@ -75,6 +75,24 @@ testthat::test_that("summarise_codebook_checkbox handles Pattern A multi-choice 
     rows, choices_dt = choices, target_id = "final_diag",
     denominator = "answered"
   )
+  # AU12: single-site slice excludes denied site and empty slice stays typed.
+  kilifi_rows <- rows[site_code == "Kilifi"]
+  res_kl <- summarise_codebook_checkbox(
+    kilifi_rows, choices_dt = choices, target_id = "final_diag",
+    denominator = "answered"
+  )
+  testthat::expect_identical(res_kl$summary$site_code, "Kilifi")
+  testthat::expect_false("Mbagathi" %in% res_kl$by_group$site_code)
+  testthat::expect_identical(res_kl$overall[item_label == "Sepsis", n], 2L)
+  testthat::expect_identical(res_kl$overall[item_label == "Meningitis", n], 1L)
+  testthat::expect_equal(res_kl$overall[item_label == "Meningitis", percent_records], 50)
+
+  res_empty <- summarise_codebook_checkbox(
+    rows[0L], choices_dt = choices, target_id = "final_diag",
+    denominator = "answered"
+  )
+  testthat::expect_identical(nrow(res_empty$overall), 0L)
+  testthat::expect_identical(nrow(res_empty$summary), 0L)
   # A codebook default for one field must preserve both coded answers.
   target <- "final_diag"
   derived <- list()

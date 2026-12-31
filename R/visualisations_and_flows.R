@@ -1782,71 +1782,19 @@ build_setup_preview_dashboard <- function(draft_dir,
     NULL
   }
 
-  # E2: keep all authorised daily rows for the weekly calculation so the weekly
-  # date policy is applied once inside chainDashboard instead of pre-dropping
-  # days that belong to a selected whole week.
-  all_daily <- data.table::as.data.table(
-    release$tables$neonatal_enrolment_by_site_day
+  # Stage 1: compute enrolment totals, weekly table, and shared curve plot.
+  enr <- .compute_setup_preview_enrolment(
+    def = def,
+    mod = mod,
+    release = release,
+    site_arg = site_arg,
+    dates = dates
   )
-  daily <- data.table::copy(all_daily)
-  if (!is.null(dates) && length(dates) == 2L && !anyNA(dates) && nrow(daily)) {
-    daily <- daily[date_enrol >= as.Date(dates[[1L]]) &
-                     date_enrol <= as.Date(dates[[2L]])]
-  }
-  weekly_policy <- if (identical(mod$weekly_policy,
-                                 "selected_days_within_week")) {
-    "selected_days"
-  } else {
-    "whole_weeks"
-  }
-  weekly <- summarise_selected_week_enrolment(
-    daily = all_daily,
-    dates = dates,
-    sites = site_arg,
-    policy = weekly_policy
-  )
-  undated <- data.table::as.data.table(
-    release$tables$neonatal_undated_admissions
-  )
-
-  headline_n <- if (nrow(daily) > 0L) as.integer(sum(daily$enrolled_n)) else 0L
-
-  # E3: use the shared chainDashboard curve calculation so the setup preview
-  # and live dashboard plot the exact same site curves and combined line.
-  curve_pts <- summarise_enrolment_curve_points(
-    daily = all_daily,
-    dates = dates,
-    sites = site_arg
-  )
-  curve_plot <- if (nrow(curve_pts$plot_data) > 0L) {
-    ggplot2::ggplot(
-      curve_pts$plot_data,
-      ggplot2::aes(
-        x = date_enrol,
-        y = cumulative_n,
-        colour = site_code,
-        group = site_code
-      )
-    ) +
-      ggplot2::geom_line(linewidth = 0.9) +
-      ggplot2::geom_point(size = 1.5) +
-      ggplot2::labs(
-        title = if (isTRUE(def$training_only)) {
-          "Training data - Cumulative enrolment preview"
-        } else {
-          paste0(def$study_title %||% def$study_id, " - Cumulative enrolment")
-        },
-        x = "Enrolment date",
-        y = "Cumulative admissions",
-        colour = "Site"
-      ) +
-      ggplot2::theme_minimal(base_size = 11)
-  } else {
-    ggplot2::ggplot() +
-      ggplot2::annotate("text", x = 0, y = 0,
-                        label = "No dated enrolments in selected scope.") +
-      ggplot2::theme_void()
-  }
+  daily <- enr$daily
+  weekly <- enr$weekly
+  undated <- enr$undated
+  headline_n <- enr$headline_n
+  curve_plot <- enr$curve_plot
 
   missing_preview <- NULL
   if ("clinical_form_completeness" %in% names(release$tables)) {
@@ -1902,38 +1850,21 @@ build_setup_preview_dashboard <- function(draft_dir,
     )
     qov_dt <- data.table::as.data.table(release$tables$lab_query_overview)
 
-    # Collect the case IDs from one laboratory worklist
-    #
-    # Read the case IDs from the published release so the preview can flag a
-    # record that appears on more than one laboratory worklist. An unavailable
-    # source marker has no records, so it contributes no IDs.
-    #
-    # @param tbl One worklist table from the laboratory tables.
-    # @return A character vector of case IDs, or `character(0)` when the table
-    #   is not a data frame, carries no `case_id` column, or marks its source
-    #   as unavailable.
-    # @noRd
-    extract_ids <- function(tbl) {
-      if (is.data.frame(tbl) && !chainDataPrep::is_unavailable_table(tbl) &&
-          "case_id" %in% names(tbl)) {
-        as.character(tbl$case_id)
-      } else {
-        character()
-      }
-    }
     prior_ids <- if (!is.null(missing_preview)) {
       c(
-        extract_ids(missing_preview$absent),
-        extract_ids(missing_preview$incomplete),
-        extract_ids(missing_preview$unverified),
-        extract_ids(missing_preview$fields),
-        extract_ids(missing_preview$unresolved)
+        .extract_preview_case_ids(missing_preview$absent),
+        .extract_preview_case_ids(missing_preview$incomplete),
+        .extract_preview_case_ids(missing_preview$unverified),
+        .extract_preview_case_ids(missing_preview$fields),
+        .extract_preview_case_ids(missing_preview$unresolved)
       )
     } else {
       character()
     }
     lab_ids <- c(
-      extract_ids(rej_dt), extract_ids(mast_dt), extract_ids(conf_dt)
+      .extract_preview_case_ids(rej_dt),
+      .extract_preview_case_ids(mast_dt),
+      .extract_preview_case_ids(conf_dt)
     )
     lab_preview <- list(
       source_status = data.table::as.data.table(
@@ -1971,52 +1902,33 @@ build_setup_preview_dashboard <- function(draft_dir,
       release$tables$lab_reconciliation_overview
     )
 
-    # Collect the case IDs from one reconciliation worklist
-    #
-    # Read the case IDs so the preview can flag a record that appears on more
-    # than one reconciliation worklist. An unavailable source marker has no
-    # records, so it contributes no IDs.
-    #
-    # @param tbl One worklist table from the reconciliation tables.
-    # @return A character vector of case IDs, or `character(0)` when the table
-    #   is not a data frame, carries no `case_id` column, or marks its source
-    #   as unavailable.
-    # @noRd
-    extract_prev_ids <- function(tbl) {
-      if (is.data.frame(tbl) && !chainDataPrep::is_unavailable_table(tbl) &&
-          "case_id" %in% names(tbl)) {
-        as.character(tbl$case_id)
-      } else {
-        character()
-      }
-    }
     earlier_ids <- c(
       if (!is.null(missing_preview)) {
         c(
-          extract_prev_ids(missing_preview$absent),
-          extract_prev_ids(missing_preview$incomplete),
-          extract_prev_ids(missing_preview$unverified),
-          extract_prev_ids(missing_preview$fields),
-          extract_prev_ids(missing_preview$unresolved)
+          .extract_preview_case_ids(missing_preview$absent),
+          .extract_preview_case_ids(missing_preview$incomplete),
+          .extract_preview_case_ids(missing_preview$unverified),
+          .extract_preview_case_ids(missing_preview$fields),
+          .extract_preview_case_ids(missing_preview$unresolved)
         )
       } else {
         character()
       },
       if (!is.null(lab_preview)) {
         c(
-          extract_prev_ids(lab_preview$rejected),
-          extract_prev_ids(lab_preview$missing_ast),
-          extract_prev_ids(lab_preview$ast_conflicts)
+          .extract_preview_case_ids(lab_preview$rejected),
+          .extract_preview_case_ids(lab_preview$missing_ast),
+          .extract_preview_case_ids(lab_preview$ast_conflicts)
         )
       } else {
         character()
       }
     )
     rec_prev_ids <- c(
-      extract_prev_ids(cwr_dt),
-      extract_prev_ids(unm_dt),
-      extract_prev_ids(amb_dt),
-      extract_prev_ids(dm_dt)
+      .extract_preview_case_ids(cwr_dt),
+      .extract_preview_case_ids(unm_dt),
+      .extract_preview_case_ids(amb_dt),
+      .extract_preview_case_ids(dm_dt)
     )
     reconciliation_preview <- list(
       completeness = sc_tbl,
@@ -2238,6 +2150,96 @@ build_setup_preview_dashboard <- function(draft_dir,
     screening = screening_preview,
     followup = followup_preview,
     clinical_explore = explore_preview
+  )
+}
+
+#' Extract non-unavailable case IDs from one preview worklist (AU12)
+#'
+#' @noRd
+#'
+.extract_preview_case_ids <- function(tbl) {
+  if (is.data.frame(tbl) && !chainDataPrep::is_unavailable_table(tbl) &&
+      "case_id" %in% names(tbl)) {
+    as.character(tbl$case_id)
+  } else {
+    character()
+  }
+}
+
+#' Compute setup preview enrolment totals, weekly table and curve plot (AU12)
+#'
+#' @noRd
+#'
+.compute_setup_preview_enrolment <- function(def, mod, release, site_arg, dates) {
+  date_enrol <- cumulative_n <- site_code <- NULL
+  all_daily <- data.table::as.data.table(
+    release$tables$enrolment_by_site_day %||%
+      release$tables$neonatal_enrolment_by_site_day
+  )
+  daily <- data.table::copy(all_daily)
+  if (!is.null(dates) && length(dates) == 2L && !anyNA(dates) && nrow(daily)) {
+    daily <- daily[date_enrol >= as.Date(dates[[1L]]) &
+                     date_enrol <= as.Date(dates[[2L]])]
+  }
+  weekly_policy <- if (identical(mod$weekly_policy,
+                                 "selected_days_within_week")) {
+    "selected_days"
+  } else {
+    "whole_weeks"
+  }
+  weekly <- summarise_selected_week_enrolment(
+    daily = all_daily,
+    dates = dates,
+    sites = site_arg,
+    policy = weekly_policy
+  )
+  undated <- data.table::as.data.table(
+    release$tables$undated_admissions %||%
+      release$tables$neonatal_undated_admissions
+  )
+  headline_n <- if (nrow(daily) > 0L) as.integer(sum(daily$enrolled_n)) else 0L
+
+  curve_pts <- summarise_enrolment_curve_points(
+    daily = all_daily,
+    dates = dates,
+    sites = site_arg
+  )
+  curve_plot <- if (nrow(curve_pts$plot_data) > 0L) {
+    ggplot2::ggplot(
+      curve_pts$plot_data,
+      ggplot2::aes(
+        x = date_enrol,
+        y = cumulative_n,
+        colour = site_code,
+        group = site_code
+      )
+    ) +
+      ggplot2::geom_line(linewidth = 0.9) +
+      ggplot2::geom_point(size = 1.5) +
+      ggplot2::labs(
+        title = if (isTRUE(def$training_only)) {
+          "Training data - Cumulative enrolment preview"
+        } else {
+          paste0(def$study_title %||% def$study_id, " - Cumulative enrolment")
+        },
+        x = "Enrolment date",
+        y = "Cumulative admissions",
+        colour = "Site"
+      ) +
+      ggplot2::theme_minimal(base_size = 11)
+  } else {
+    ggplot2::ggplot() +
+      ggplot2::annotate("text", x = 0, y = 0,
+                        label = "No dated enrolments in selected scope.") +
+      ggplot2::theme_void()
+  }
+
+  list(
+    daily = daily,
+    weekly = weekly,
+    undated = undated,
+    headline_n = headline_n,
+    curve_plot = curve_plot
   )
 }
 
