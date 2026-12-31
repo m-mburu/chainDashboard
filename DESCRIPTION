@@ -32,6 +32,8 @@ Suggests:
     testthat (>= 3.0.0),
     tools,
     withr
+Remotes: 
+    m-mburu/chainDataPrep
 Config/fusen/version: 0.7.2
 Config/testthat/edition: 3
 Encoding: UTF-8
