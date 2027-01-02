@@ -30,7 +30,9 @@ add_headline_rule(
 
 \item{dataset}{Prepared dataset name.}
 
-\item{field}{Numeric indicator column in \code{dataset}.}
+\item{field}{Numeric indicator column in \code{dataset} for \code{"total"} and
+\code{"headline_sum"}, or the summary count label for \code{"headline_count"}
+(which validates \code{state_col} and \code{state_val} in \code{where} against \code{dataset}).}
 
 \item{note}{Plain-language description of the indicator.}
 

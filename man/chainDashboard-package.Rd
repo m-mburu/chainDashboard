@@ -54,5 +54,10 @@ by workflow:
 \author{
 \strong{Maintainer}: CHAIN Data Team \email{chain-dashboard@example.org}
 
+Authors:
+\itemize{
+  \item CHAIN Data Team \email{chain-dashboard@example.org}
+}
+
 }
 \keyword{internal}

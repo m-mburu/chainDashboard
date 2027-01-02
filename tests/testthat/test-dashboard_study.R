@@ -457,6 +457,143 @@ testthat::test_that(
   }
 )
 
+testthat::test_that(
+  "RG03 add_headline_rule validates headline_count state_col and state_val",
+  {
+    tmp <- tempfile("rg03-hc-test-")
+    dir.create(tmp, recursive = TRUE)
+    on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+
+    enrolment_by_site_day <- data.frame(
+      site_code = "KL", date_enrol = as.Date("2026-10-01"),
+      enrolled_n = 2L, cumulative_n = 2L
+    )
+    neonatal_day7_review <- data.frame(
+      site_code = c("KL", "KL"),
+      admission_id = c("A1", "A2"),
+      due_date = as.Date(c("2026-10-08", "2026-10-09")),
+      review_state = c("completed", "pending")
+    )
+    save(enrolment_by_site_day, file = file.path(tmp, "enrolment.rda"))
+    save(neonatal_day7_review, file = file.path(tmp, "day7.rda"))
+
+    draft <- chain_build_study_rules(tmp, packs = "home_enrolment") |>
+      add_headline_rule(
+        card_id = "neonatal_day7_total",
+        card_title = "Day 7 reviews",
+        dataset = "neonatal_day7_review",
+        date_field = "due_date",
+        where = "box_color=purple|state_col=review_state|state_val=completed",
+        field = "admission_n",
+        type = "headline_count",
+        note = "Completed Day 7 or discharge reviews."
+      )
+
+    testthat::expect_true("neonatal_day7_total" %in% draft$rules$card_id)
+
+    testthat::expect_error(
+      add_headline_rule(
+        draft,
+        card_id = "missing_state_spec",
+        card_title = "Missing state",
+        dataset = "neonatal_day7_review",
+        where = "box_color=purple",
+        field = "admission_n",
+        type = "headline_count",
+        note = "Missing state_col and state_val."
+      ),
+      "must declare state_col and state_val"
+    )
+    testthat::expect_error(
+      add_headline_rule(
+        draft,
+        card_id = "absent_state_col",
+        card_title = "Absent state col",
+        dataset = "neonatal_day7_review",
+        where = "box_color=purple|state_col=wrong_col|state_val=completed",
+        field = "admission_n",
+        type = "headline_count",
+        note = "Wrong state_col."
+      ),
+      "state_col 'wrong_col'.*absent from dataset"
+    )
+  }
+)
+
+testthat::test_that(
+  "RG03 add_table_rule supports custom type and declared computed_fields",
+  {
+    tmp <- tempfile("rg03-comp-test-")
+    dir.create(tmp, recursive = TRUE)
+    on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+
+    enrolment_by_site_day <- data.frame(
+      site_code = "KL", date_enrol = as.Date("2026-10-01"),
+      enrolled_n = 2L, cumulative_n = 2L
+    )
+    site_summary <- data.frame(
+      site_code = "KL", enrolled_n = 2L, discharged_n = 1L
+    )
+    cohort_daily <- data.frame(
+      site_code = "KL", date_enrol = as.Date("2026-10-01"), enrolled_n = 3L
+    )
+    save(enrolment_by_site_day, file = file.path(tmp, "enrolment.rda"))
+    save(site_summary, file = file.path(tmp, "summary.rda"))
+    save(cohort_daily, file = file.path(tmp, "cohort.rda"))
+
+    draft <- chain_build_study_rules(tmp, packs = "home_enrolment") |>
+      add_table_rule(
+        section = "Home",
+        view_id = "enrolment_summary",
+        view_title = "Enrolment summary",
+        card_id = "study_summary_card",
+        card_title = "Study Summary",
+        dataset = "site_summary",
+        fields = "site_code=Site|enrolled_n=Enrolled|followup_n=Follow-up",
+        type = "study_summary",
+        computed_fields = "followup_n",
+        note = "Site summary with runtime-joined follow-up column."
+      ) |>
+      add_table_rule(
+        section = "Home",
+        view_id = "cohort_home",
+        view_title = "Cohort recruitment",
+        card_id = "cohort_enrolment_curve",
+        card_title = "Cumulative Enrolment Curve",
+        dataset = "cohort_daily",
+        date_field = "date_enrol",
+        fields = paste0(
+          "site_code=Site|date_enrol=Enrolment date|",
+          "enrolled_n=Daily|cumulative_n=Cumulative"
+        ),
+        type = "enrolment_curve",
+        computed_fields = "cumulative_n",
+        note = "Cumulative enrolment curve with runtime cumulative total."
+      )
+
+    testthat::expect_true(all(c(
+      "study_summary_card",
+      "cohort_enrolment_curve"
+    ) %in% draft$rules$card_id))
+
+    # Reject an undeclared absent column even on a custom card type.
+    testthat::expect_error(
+      add_table_rule(
+        draft,
+        section = "Home",
+        view_id = "enrolment_summary",
+        card_id = "undeclared_computed",
+        card_title = "Undeclared computed",
+        dataset = "site_summary",
+        fields = "site_code=Site|missing_metric=Missing",
+        type = "study_summary",
+        note = "Absent column not declared in computed_fields."
+      ),
+      "absent from dataset.*missing_metric"
+    )
+  }
+)
+
 testthat::test_that("validate_dashboard_settings accepts valid YAML and rejects mistyped keys", {
   ok_cfg <- list(
     title = "Maternal Trial",
@@ -562,3 +699,207 @@ testthat::test_that("export_dashboard_study_zip exports allow-listed Shiny folde
   testthat::expect_true("trial_zip/.gitignore" %in% listed)
   testthat::expect_false(any(grepl("cache\\.rds|preview\\.html|shared/", listed)))
 })
+
+testthat::test_that(
+  "AU24 dashboard_form_tabs orders authorised forms and source states",
+  {
+    fields <- data.frame(
+      form_name = c(
+        "screen_crf", "enrol_crf", "enrol_crf", "disch_crf", "fup_crf"
+      ),
+      variable_field_name = c(
+        "elig_yn", "weight_g", "sex_code", "outcome", "alive_yn"
+      ),
+      field_type = c("yesno", "text", "radio", "dropdown", "yesno"),
+      field_label = c("Eligible", "Birth weight", "Sex", "Outcome", "Alive"),
+      text_validation_type = c("", "number", "", "", ""),
+      unit = c("", "g", "", "", ""),
+      stringsAsFactors = FALSE
+    )
+    evals <- data.frame(
+      form_name = c("screen_crf", "enrol_crf", "disch_crf", "fup_crf"),
+      site_code = "SiteA",
+      stringsAsFactors = FALSE
+    )
+    labels <- c(
+      screen_crf = "Screening",
+      enrol_crf = "Enrolment",
+      disch_crf = "Discharge",
+      fup_crf = "Follow-up"
+    )
+    rel <- list(
+      codebook = list(field_dictionary = fields),
+      tables = list(field_evaluations = evals)
+    )
+
+    res <- dashboard_form_tabs(
+      rel, form_labels = labels, default_form = "enrol_crf"
+    )
+    testthat::expect_identical(res$source_status, "available")
+    testthat::expect_identical(
+      res$tabs$form_label,
+      c("Screening", "Enrolment", "Discharge", "Follow-up")
+    )
+    testthat::expect_identical(
+      res$tabs$form_name[res$tabs$is_default], "enrol_crf"
+    )
+
+    # Removing access to one form excludes it from tabs.
+    restricted <- dashboard_form_tabs(
+      rel,
+      form_labels = labels,
+      default_form = "disch_crf",
+      authorised_forms = c("screen_crf", "enrol_crf")
+    )
+    testthat::expect_false("disch_crf" %in% restricted$tabs$form_name)
+    testthat::expect_identical(
+      restricted$tabs$form_name[restricted$tabs$is_default], "screen_crf"
+    )
+
+    # Distinguish valid empty selection from unavailable source.
+    rel_empty <- list(
+      codebook = list(field_dictionary = fields),
+      tables = list(field_evaluations = evals[0, , drop = FALSE])
+    )
+    rel_unavail <- list(
+      codebook = list(field_dictionary = fields),
+      tables = list(field_evaluations = data.frame(status = "unavailable"))
+    )
+    testthat::expect_identical(
+      dashboard_form_tabs(rel_empty, form_labels = labels)$source_status,
+      "empty"
+    )
+    testthat::expect_identical(
+      dashboard_form_tabs(rel_unavail, form_labels = labels)$source_status,
+      "unavailable"
+    )
+  }
+)
+
+testthat::test_that(
+  "AU25 dashboard_form_variables combines types and clears stale keys",
+  {
+    fields <- data.frame(
+      form_name = c(
+        "enrol_crf", "enrol_crf", "enrol_crf", "enrol_crf",
+        "enrol_crf", "enrol_crf", "enrol_crf", "disch_crf"
+      ),
+      variable_field_name = c(
+        "record_id", "weight_g", "sex_code", "coded_score",
+        "date_enrol", "symp", "free_notes", "weight_g"
+      ),
+      field_type = c(
+        "text", "text", "radio", "radio",
+        "text", "checkbox", "notes", "text"
+      ),
+      field_label = c(
+        "Record ID", "Weight", "Sex", "Severity score",
+        "Enrolment date", "Symptoms", "Clinical notes", "Weight"
+      ),
+      text_validation_type = c(
+        "", "number", "", "", "date_ymd", "", "", "number"
+      ),
+      unit = c("", "g", "", "", "", "", "", "g"),
+      identifier = c("y", "", "", "", "", "", "", ""),
+      stringsAsFactors = FALSE
+    )
+    choices <- data.frame(
+      variable_field_name = c("sex_code", "sex_code", "symp", "symp"),
+      code = c("1", "2", "1", "2"),
+      label = c("Female", "Male", "Fever", "Cough"),
+      stringsAsFactors = FALSE
+    )
+
+    vars_enrol <- dashboard_form_variables(
+      fields, "enrol_crf",
+      choices_dt = choices,
+      extra_numeric_fields = "coded_score"
+    )
+    # Identifier and free-text notes are excluded.
+    testthat::expect_false("record_id" %in% vars_enrol$field_id)
+    testthat::expect_false("free_notes" %in% vars_enrol$field_id)
+
+    # Numeric, categorical, checkbox (as one question), and date all appear.
+    testthat::expect_identical(
+      vars_enrol[field_id == "weight_g", kind], "numeric"
+    )
+    testthat::expect_identical(
+      vars_enrol[field_id == "sex_code", kind], "categorical"
+    )
+    testthat::expect_identical(
+      vars_enrol[field_id == "symp", kind], "checkbox"
+    )
+    testthat::expect_identical(
+      vars_enrol[field_id == "date_enrol", kind], "date"
+    )
+
+    # Numeric-coded category flagged ambiguous and kept categorical.
+    testthat::expect_identical(
+      vars_enrol[field_id == "coded_score", kind], "categorical"
+    )
+    testthat::expect_true(vars_enrol[field_id == "coded_score", ambiguous])
+
+    # Duplicate label on another form gets a distinct selection_key and
+    # resolving a stale key from another form returns NULL.
+    vars_disch <- dashboard_form_variables(fields, "disch_crf")
+    k_enrol <- vars_enrol[field_id == "weight_g", selection_key]
+    k_disch <- vars_disch[field_id == "weight_g", selection_key]
+    testthat::expect_false(identical(k_enrol, k_disch))
+    testthat::expect_identical(
+      resolve_form_variable_selection(vars_enrol, k_enrol)$field_id,
+      "weight_g"
+    )
+    testthat::expect_null(resolve_form_variable_selection(vars_enrol, k_disch))
+  testthat::expect_null(
+    resolve_form_variable_selection(vars_enrol, "|enrol_crf|removed_var")
+  )
+})
+
+testthat::test_that(
+  "AU12a chain_add_dashboard_settings recreates missing YAML safely",
+  {
+    root <- tempfile("au12a-app-")
+    dir.create(file.path(root, "shared"), recursive = TRUE)
+    dir.create(file.path(root, "studies"), recursive = TRUE)
+    writeLines("# app", file.path(root, "app.R"))
+    writeLines("# helper", file.path(root, "shared", "helper.R"))
+    on.exit(unlink(root, recursive = TRUE), add = TRUE)
+
+    study <- chain_initialize_dashboard(root, "trial_au12a", "Trial AU12a")
+    settings_path <- file.path(study, "settings.yml")
+    rules_path <- file.path(study, "rules.csv")
+    filters_path <- file.path(study, "filters.csv")
+
+    md5_rules <- unname(tools::md5sum(rules_path))
+    md5_filters <- unname(tools::md5sum(filters_path))
+
+    # Remove only settings.yml, verify lock rejection, then recreate cleanly.
+    unlink(settings_path)
+    lock_dir <- paste0(settings_path, ".lock")
+    dir.create(lock_dir)
+    testthat::expect_error(
+      chain_add_dashboard_settings(study, "trial_au12a", "Trial AU12a"),
+      "Another process is writing"
+    )
+    unlink(lock_dir, recursive = TRUE)
+
+    chain_add_dashboard_settings(study, "trial_au12a", "Trial AU12a")
+    testthat::expect_true(file.exists(settings_path))
+    testthat::expect_identical(unname(tools::md5sum(rules_path)), md5_rules)
+    testthat::expect_identical(
+      unname(tools::md5sum(filters_path)), md5_filters
+    )
+    testthat::expect_no_error(chain_validate_dashboard(study))
+
+    # Edited settings.yml is preserved and never overwritten.
+    writeLines("title: Custom\nstart: tables", settings_path)
+    testthat::expect_error(
+      chain_add_dashboard_settings(study, "trial_au12a", "Trial AU12a"),
+      "Existing settings.yml preserved"
+    )
+    testthat::expect_identical(
+      readLines(settings_path),
+      c("title: Custom", "start: tables")
+    )
+  }
+)

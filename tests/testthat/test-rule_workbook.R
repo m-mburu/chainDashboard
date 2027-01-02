@@ -103,3 +103,109 @@ test_that("refresh_rule_draft preserves unaffected decisions and flags changes",
   re2 <- read_rule_workbook(wb, re1)
   expect_equal(re1, re2)
 })
+
+test_that("AU21 section workbook moves a card to Home and rejects bad cells", {
+  cat_in <- list(
+    enrolment_by_site_day = c("site_code", "date_enrol", "enrolled_n"),
+    clinical_fields = c("site_code", "date_enrol", "case_id", "field")
+  )
+  draft <- suggest_study_rules(source_catalogue = cat_in, study_id = "au21")
+  wb <- tempfile(fileext = ".xlsx")
+  on.exit(unlink(wb), add = TRUE)
+
+  write_section_rule_workbook(draft, wb)
+  expect_setequal(
+    readxl::excel_sheets(wb),
+    c("Start", "Home", "Clinical_Reports", "Clinical_Queries",
+      "Lab_Queries", "Lab_Reports", "Visualisations", "Review")
+  )
+
+  # Move one Clinical_Queries card to Home and rename its title.
+  sheets <- .section_rule_review_sheets(draft)
+  target_id <- sheets$Clinical_Queries$card_id[1L]
+  sheets$Clinical_Queries$title[1L] <- "Priority missing fields"
+  sheets$Clinical_Queries$destination_section[1L] <- "Home"
+  wb_edit <- tempfile(fileext = ".xlsx")
+  on.exit(unlink(wb_edit), add = TRUE)
+  writexl::write_xlsx(sheets, wb_edit)
+
+  updated <- read_section_rule_workbook(wb_edit, draft)
+  moved <- updated$reports[updated$reports$card_id == target_id, ]
+  expect_identical(as.character(moved$title), "Priority missing fields")
+  expect_identical(as.character(moved$section), "Home")
+
+  # Re-exporting places the moved card on the Home worksheet.
+  wb_re <- tempfile(fileext = ".xlsx")
+  on.exit(unlink(wb_re), add = TRUE)
+  write_section_rule_workbook(updated, wb_re)
+  home_re <- readxl::read_xlsx(wb_re, sheet = "Home", col_types = "text")
+  expect_true(target_id %in% home_re$card_id)
+
+  # Invalid destination_section is rejected with sheet, row and field.
+  sheets$Clinical_Queries$destination_section[1L] <- "Unknown Section"
+  wb_bad <- tempfile(fileext = ".xlsx")
+  on.exit(unlink(wb_bad), add = TRUE)
+  writexl::write_xlsx(sheets, wb_bad)
+  expect_error(
+    read_section_rule_workbook(wb_bad, draft),
+    "Clinical_Queries row 2 \\(destination_section\\)"
+  )
+})
+
+test_that("AU23 regeneration is deterministic, preserves edits, and retries safely", {
+  base_rules <- data.frame(
+    card_id = c("c1", "c2"),
+    section = c("Home", "Lab Reports"),
+    title = c("Enrolled", "Blood cultures"),
+    dataset = c("enrolment_by_site_day", "cultures"),
+    type = c("headline_sum", "table"),
+    date_field = c("date_enrol", "date_collect"),
+    stringsAsFactors = FALSE
+  )
+  approved <- base_rules
+  approved$title[1L] <- "Confirmed Enrolled Title"
+  custom <- data.frame(
+    card_id = "custom_bc", section = "Lab Reports", title = "Custom BC",
+    dataset = "cultures", type = "table", date_field = "date_collect",
+    stringsAsFactors = FALSE
+  )
+
+  # 1. Regenerate twice with identical inputs -> identical order, rules, titles.
+  r1 <- regenerate_study_rule_draft(base_rules, approved, base_rules, custom)
+  r2 <- regenerate_study_rule_draft(base_rules, approved, base_rules, custom)
+  expect_identical(r1$rules, r2$rules)
+  expect_false(r1$requires_review)
+  expect_identical(r1$rules$title[r1$rules$card_id == "c1"],
+                   "Confirmed Enrolled Title")
+  expect_true("custom_bc" %in% r1$rules$card_id)
+
+  # 2. Removing a required field drops c2 from new_suggested -> flagged review.
+  r_drop <- regenerate_study_rule_draft(
+    base_rules, approved, base_rules[1L, ], custom
+  )
+  expect_true(r_drop$requires_review)
+  expect_identical(
+    r_drop$diff$status[r_drop$diff$card_id == "c2"], "needs_review"
+  )
+
+  # 3. Missing baseline forces review before accepting differences.
+  r_nobase <- regenerate_study_rule_draft(NULL, approved, base_rules, custom)
+  expect_true(r_nobase$baseline_missing)
+  expect_true(r_nobase$requires_review)
+
+  # 4. Interrupted save preserves existing file checksum; retry succeeds.
+  out_csv <- tempfile(fileext = ".csv")
+  on.exit(unlink(out_csv), add = TRUE)
+  save_regenerated_rule_draft(r1$rules, out_csv)
+  md5_before <- unname(tools::md5sum(out_csv))
+  expect_error(
+    save_regenerated_rule_draft(
+      r_drop$rules, out_csv,
+      writer = function(df, dest) stop("disk full")
+    ),
+    "disk full"
+  )
+  expect_identical(unname(tools::md5sum(out_csv)), md5_before)
+  save_regenerated_rule_draft(r_drop$rules, out_csv)
+  expect_true(file.exists(out_csv))
+})

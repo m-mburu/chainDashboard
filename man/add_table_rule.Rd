@@ -16,6 +16,8 @@ add_table_rule(
   view_title = view_id,
   date_field = "",
   where = "",
+  type = "table",
+  computed_fields = character(0),
   prepared_dir = NULL
 )
 }
@@ -42,6 +44,11 @@ add_table_rule(
 \item{date_field}{Optional date column for period filtering.}
 
 \item{where}{Optional filter/display settings.}
+
+\item{type}{Card type (default \code{"table"}).}
+
+\item{computed_fields}{Optional character vector of display fields computed
+at runtime by the card renderer rather than stored in \code{dataset}.}
 
 \item{prepared_dir}{Optional path to \verb{data/prepared/} for immediate checks.}
 }

@@ -335,3 +335,543 @@ refresh_rule_draft <- function(previous, updated) {
   out$removed_checks <- removed_checks
   out
 }
+
+#' Map standard AU18 section names to safe Excel worksheet names
+#' @noRd
+#'
+.section_sheet_map <- function() {
+  c(
+    Home = "Home",
+    `Clinical Reports` = "Clinical_Reports",
+    `Clinical Queries` = "Clinical_Queries",
+    `Lab Queries` = "Lab_Queries",
+    `Lab Reports` = "Lab_Reports",
+    Visualisations = "Visualisations"
+  )
+}
+
+#' Build section-grouped review worksheets from a chain_rule_draft (AU21)
+#'
+#' Creates `Start`, one worksheet for each of the six standard sections
+#' (`Home`, `Clinical_Reports`, `Clinical_Queries`, `Lab_Queries`,
+#' `Lab_Reports`, `Visualisations`), and `Review`. Identifiers (`card_id`,
+#' `dataset`) are read-only; managers edit `decision`, `title`,
+#' `display_type`, `destination_section`, `date_field`, `filters`, and
+#' `reason`.
+#'
+#' @param draft A `chain_rule_draft` from [suggest_study_rules()].
+#' @return Named list of data frames ready for Excel export.
+#' @noRd
+#'
+.section_rule_review_sheets <- function(draft) {
+  if (!inherits(draft, "chain_rule_draft")) {
+    stop("Supply a draft from suggest_study_rules().", call. = FALSE)
+  }
+  sec_map <- .section_sheet_map()
+  rep_dt <- data.table::copy(data.table::as.data.table(draft$reports))
+  tpl_dt <- if (is.data.frame(draft$templates)) {
+    data.table::as.data.table(draft$templates)
+  } else {
+    data.table::as.data.table(study_rule_templates())
+  }
+  t_idx <- match(rep_dt$card_id, tpl_dt$card_id)
+  if (!"section" %in% names(rep_dt)) {
+    raw_sec <- as.character(tpl_dt$section[t_idx])
+    rep_dt[, section := sub("\\|.*$", "", raw_sec)]
+  } else {
+    rep_dt[, section := sub("\\|.*$", "", as.character(section))]
+  }
+  if (!"dataset" %in% names(rep_dt)) {
+    rep_dt[, dataset := as.character(tpl_dt$dataset[t_idx])]
+  }
+  if (!"type" %in% names(rep_dt)) {
+    rep_dt[, type := as.character(tpl_dt$type[t_idx])]
+  }
+  if (!"date_field" %in% names(rep_dt)) {
+    rep_dt[, date_field := as.character(tpl_dt$date_field[t_idx])]
+  }
+  if (!"where" %in% names(rep_dt)) {
+    rep_dt[, where := as.character(tpl_dt$where[t_idx])]
+  }
+  if (!"decision" %in% names(rep_dt)) rep_dt[, decision := "Use"]
+  if (!"reason" %in% names(rep_dt)) rep_dt[, reason := ""]
+  rep_dt[is.na(dataset), dataset := ""]
+  rep_dt[is.na(type), type := "table"]
+  rep_dt[is.na(date_field), date_field := ""]
+  rep_dt[is.na(where), where := ""]
+  rep_dt[is.na(section) | !section %in% names(sec_map),
+         section := "Clinical Reports"]
+
+  sheets <- list(
+    Start = data.frame(
+      field = c("study_id", "version", "workbook_format", "guidance"),
+      value = c(
+        as.character(draft$study_id),
+        as.character(draft$version),
+        "au21_sections_v1",
+        "Edit decision (Use/Skip/Review), title, display_type, destination_section, date_field, filters or reason. Do not edit card_id or dataset."
+      ),
+      stringsAsFactors = FALSE
+    )
+  )
+
+  for (sec_label in names(sec_map)) {
+    sh_name <- sec_map[[sec_label]]
+    sub_dt <- rep_dt[section == sec_label]
+    sheets[[sh_name]] <- data.frame(
+      card_id = as.character(sub_dt$card_id),
+      dataset = as.character(sub_dt$dataset),
+      decision = as.character(sub_dt$decision),
+      title = as.character(sub_dt$title),
+      display_type = as.character(sub_dt$type),
+      destination_section = as.character(sub_dt$section),
+      date_field = as.character(sub_dt$date_field),
+      filters = as.character(sub_dt$where),
+      reason = as.character(sub_dt$reason),
+      stringsAsFactors = FALSE
+    )
+  }
+
+  rev_df <- if (is.data.frame(draft$review) && nrow(draft$review) > 0L) {
+    as.data.frame(draft$review, stringsAsFactors = FALSE)
+  } else {
+    data.frame(
+      item = character(), change_type = character(), detail = character(),
+      decision = character(), comments = character(), stringsAsFactors = FALSE
+    )
+  }
+  sheets$Review <- rev_df
+  sheets
+}
+
+#' Export a section-grouped Excel rule review workbook (AU21)
+#'
+#' Writes one worksheet per standard dashboard section (`Home`,
+#' `Clinical_Reports`, `Clinical_Queries`, `Lab_Queries`, `Lab_Reports`,
+#' `Visualisations`) plus `Start` and `Review`.
+#'
+#' @param draft A `chain_rule_draft` from [suggest_study_rules()].
+#' @param path New `.xlsx` file path in an existing directory.
+#' @return The file path invisibly.
+#' @export
+#'
+write_section_rule_workbook <- function(draft, path) {
+  if (!is.character(path) || length(path) != 1L || is.na(path) ||
+      !grepl("[.]xlsx$", path, ignore.case = TRUE) ||
+      !dir.exists(dirname(path))) {
+    stop("Supply a new xlsx file in an existing directory.", call. = FALSE)
+  }
+  if (file.exists(path)) stop("The workbook already exists.", call. = FALSE)
+  sheets <- .section_rule_review_sheets(draft)
+  stage <- tempfile(tmpdir = dirname(path), fileext = ".xlsx")
+  on.exit(unlink(stage), add = TRUE)
+  writexl::write_xlsx(sheets, stage)
+  if (!file.copy(stage, path, overwrite = FALSE)) {
+    stop("Could not create the section review workbook.", call. = FALSE)
+  }
+  invisible(path)
+}
+
+#' Import and validate a section-grouped Excel rule review workbook (AU21)
+#'
+#' Validates formulas, protected identifiers (`card_id`, `dataset`),
+#' `decision` (`Use`, `Skip`, `Review`), single-line `title`, and
+#' `destination_section` (one of the six approved sections). Invalid cells
+#' stop with the exact sheet, row and field name while leaving `draft`
+#' unchanged. Moving a card's `destination_section` updates `reports$section`
+#' so re-exporting places the card on its new section sheet.
+#'
+#' @param path Path to a reviewed `.xlsx` workbook from
+#'   [write_section_rule_workbook()].
+#' @param draft Original `chain_rule_draft` used for export.
+#' @return A new `chain_rule_draft` with validated edits applied.
+#' @export
+#'
+read_section_rule_workbook <- function(path, draft) {
+  expected <- .section_rule_review_sheets(draft)
+  check_review_cells(path)
+  if (!setequal(readxl::excel_sheets(path), names(expected))) {
+    stop("Check the workbook sheet names.", call. = FALSE)
+  }
+  sec_map <- .section_sheet_map()
+  valid_sections <- names(sec_map)
+  editable_sec <- c(
+    "decision", "title", "display_type", "destination_section",
+    "date_field", "filters", "reason"
+  )
+
+  # Verify Start sheet metadata unchanged.
+  start_in <- readxl::read_xlsx(
+    path, sheet = "Start", col_types = "text", trim_ws = FALSE,
+    .name_repair = "minimal"
+  )
+  if (!identical(names(start_in), names(expected$Start)) ||
+      nrow(start_in) != nrow(expected$Start) ||
+      any(start_in$value != expected$Start$value)) {
+    stop("Start: restore the original study_id and version.", call. = FALSE)
+  }
+
+  result <- data.table::copy(draft)
+  rep_dt <- data.table::copy(data.table::as.data.table(result$reports))
+  tpl_dt <- if (is.data.frame(result$templates)) {
+    data.table::copy(data.table::as.data.table(result$templates))
+  } else {
+    data.table::as.data.table(study_rule_templates())
+  }
+  t_idx <- match(rep_dt$card_id, tpl_dt$card_id)
+  if (!"section" %in% names(rep_dt)) {
+    rep_dt[, section := sub("\\|.*$", "", as.character(tpl_dt$section[t_idx]))]
+  }
+  if (!"dataset" %in% names(rep_dt)) {
+    rep_dt[, dataset := as.character(tpl_dt$dataset[t_idx])]
+  }
+  if (!"type" %in% names(rep_dt)) {
+    rep_dt[, type := as.character(tpl_dt$type[t_idx])]
+  }
+  if (!"date_field" %in% names(rep_dt)) {
+    rep_dt[, date_field := as.character(tpl_dt$date_field[t_idx])]
+  }
+  if (!"where" %in% names(rep_dt)) {
+    rep_dt[, where := as.character(tpl_dt$where[t_idx])]
+  }
+  if (!"decision" %in% names(rep_dt)) rep_dt[, decision := "Use"]
+  if (!"reason" %in% names(rep_dt)) rep_dt[, reason := ""]
+
+  for (sh_name in unname(sec_map)) {
+    orig <- expected[[sh_name]]
+    inp <- readxl::read_xlsx(
+      path, sheet = sh_name, col_types = "text", trim_ws = FALSE,
+      .name_repair = "minimal"
+    )
+    if (!identical(names(inp), names(orig)) || nrow(inp) != nrow(orig)) {
+      stop(sh_name, ": restore the original columns and rows.", call. = FALSE)
+    }
+    if (nrow(orig) == 0L) next
+
+    for (fld in names(orig)) {
+      vals <- as.character(inp[[fld]])
+      vals[is.na(vals)] <- ""
+      fail_row <- function(bad, action) {
+        if (any(bad)) {
+          stop(
+            sh_name, " row ", which(bad)[1L] + 1L, " (", fld, "): ", action,
+            call. = FALSE
+          )
+        }
+      }
+      if (!fld %in% editable_sec) {
+        fail_row(vals != orig[[fld]], "restore the original value.")
+        next
+      }
+      vals <- trimws(vals)
+      fail_row(grepl("^[=+@-]", vals), "use plain text.")
+      if (fld == "decision") {
+        fail_row(
+          !vals %in% c("Use", "Skip", "Review"),
+          "choose Use, Skip or Review."
+        )
+      }
+      if (fld == "reason") {
+        dec_vals <- trimws(as.character(inp$decision))
+        fail_row(
+          dec_vals == "Skip" & !nzchar(vals),
+          "give a reason for skipping this card."
+        )
+      }
+      if (fld == "title") {
+        fail_row(
+          !nzchar(vals) | grepl("[[:cntrl:]]", vals),
+          "supply a title on one line."
+        )
+      }
+      if (fld == "destination_section") {
+        fail_row(
+          !vals %in% valid_sections,
+          paste("choose one of:", paste(valid_sections, collapse = ", "))
+        )
+      }
+      inp[[fld]] <- vals
+    }
+
+    idx <- match(inp$card_id, rep_dt$card_id)
+    data.table::set(rep_dt, i = idx, j = "decision", value = inp$decision)
+    data.table::set(rep_dt, i = idx, j = "title", value = inp$title)
+    data.table::set(rep_dt, i = idx, j = "type", value = inp$display_type)
+    data.table::set(
+      rep_dt, i = idx, j = "section", value = inp$destination_section
+    )
+    data.table::set(rep_dt, i = idx, j = "date_field", value = inp$date_field)
+    data.table::set(rep_dt, i = idx, j = "where", value = inp$filters)
+    data.table::set(rep_dt, i = idx, j = "reason", value = inp$reason)
+
+    t_upd <- match(inp$card_id, tpl_dt$card_id)
+    valid_t <- !is.na(t_upd)
+    if (any(valid_t)) {
+      ti <- t_upd[valid_t]
+      if ("label" %in% names(tpl_dt)) {
+        data.table::set(tpl_dt, i = ti, j = "label", value = inp$title[valid_t])
+      }
+      if ("title" %in% names(tpl_dt)) {
+        data.table::set(tpl_dt, i = ti, j = "title", value = inp$title[valid_t])
+      }
+      data.table::set(
+        tpl_dt, i = ti, j = "type", value = inp$display_type[valid_t]
+      )
+      data.table::set(
+        tpl_dt, i = ti, j = "section", value = inp$destination_section[valid_t]
+      )
+      data.table::set(
+        tpl_dt, i = ti, j = "date_field", value = inp$date_field[valid_t]
+      )
+      data.table::set(tpl_dt, i = ti, j = "where", value = inp$filters[valid_t])
+    }
+  }
+
+  result$reports <- rep_dt
+  result$templates <- tpl_dt
+  result
+}
+
+#' Regenerate a rule draft while preserving approved edits and custom cards (AU23)
+#'
+#' Compares `previous_generated`, `approved_rules`, and `new_suggested` by
+#' stable `card_id`. Retains confirmed edits and custom cards, flags cards
+#' whose inputs or generated definitions conflict with approved edits as
+#' `"needs_review"`, groups differences by section, and requires explicit
+#' review when `previous_generated` is missing.
+#'
+#' @param previous_generated Optional data frame of previously generated rules
+#'   (or `NULL` when no baseline exists).
+#' @param approved_rules Data frame of currently approved rules (with `card_id`).
+#' @param new_suggested Data frame of newly generated rules from updated
+#'   prepared tables/metadata (with `card_id`).
+#' @param custom_cards Optional data frame of custom study-added cards to
+#'   preserve unchanged.
+#' @return Named list with `rules` (`data.table` in deterministic order),
+#'   `diff` (`data.table` of `addition`, `removal`, `conflict`, `needs_review`,
+#'   `retained` by section), `diff_by_section` (named list), `requires_review`
+#'   (logical), and `baseline_missing` (logical).
+#' @export
+#'
+regenerate_study_rule_draft <- function(previous_generated = NULL,
+                                        approved_rules,
+                                        new_suggested,
+                                        custom_cards = NULL) {
+  app <- data.table::copy(data.table::as.data.table(approved_rules))
+  sug <- data.table::copy(data.table::as.data.table(new_suggested))
+  if (!"card_id" %in% names(app) || !"card_id" %in% names(sug)) {
+    stop("approved_rules and new_suggested must include card_id.",
+         call. = FALSE)
+  }
+  baseline_missing <- is.null(previous_generated) ||
+    !is.data.frame(previous_generated)
+  prev <- if (!baseline_missing) {
+    data.table::copy(data.table::as.data.table(previous_generated))
+  } else {
+    app[0L]
+  }
+  cust <- if (is.data.frame(custom_cards) && nrow(custom_cards) > 0L) {
+    data.table::copy(data.table::as.data.table(custom_cards))
+  } else {
+    app[0L]
+  }
+
+  # Standardise columns across inputs so rbindlist stays deterministic.
+  all_cols <- unique(c(
+    "card_id", "section", "title", "dataset", "type", "date_field",
+    names(app), names(sug), names(cust)
+  ))
+  pad_cols <- function(dt) {
+    for (col in setdiff(all_cols, names(dt))) dt[, (col) := NA_character_]
+    dt[, all_cols, with = FALSE]
+  }
+  app <- pad_cols(app)
+  sug <- pad_cols(sug)
+  prev <- pad_cols(prev)
+  cust <- pad_cols(cust)
+
+  row_sig <- function(dt, i) {
+    vals <- as.character(unlist(dt[i, all_cols, with = FALSE]))
+    vals[is.na(vals)] <- ""
+    paste(vals, collapse = "\r")
+  }
+
+  # Preserve custom cards first (never overwritten by regeneration).
+  custom_ids <- as.character(cust$card_id)
+  app_non_custom <- app[!card_id %in% custom_ids]
+  all_ids <- unique(c(
+    as.character(app_non_custom$card_id),
+    as.character(sug$card_id)
+  ))
+
+  out_rows <- list()
+  diff_rows <- list()
+
+  for (cid in all_ids) {
+    in_app <- cid %in% app_non_custom$card_id
+    in_sug <- cid %in% sug$card_id
+    in_prev <- cid %in% prev$card_id
+
+    if (in_sug && !in_app) {
+      r <- sug[card_id == cid][1L]
+      out_rows[[length(out_rows) + 1L]] <- r
+      diff_rows[[length(diff_rows) + 1L]] <- data.table::data.table(
+        card_id = cid, section = as.character(r$section),
+        change_type = "addition", status = "needs_review",
+        detail = "New suggested card added; confirm before publishing."
+      )
+    } else if (in_app && !in_sug) {
+      r <- app_non_custom[card_id == cid][1L]
+      out_rows[[length(out_rows) + 1L]] <- r
+      diff_rows[[length(diff_rows) + 1L]] <- data.table::data.table(
+        card_id = cid, section = as.character(r$section),
+        change_type = "removal", status = "needs_review",
+        detail = paste0(
+          "Card no longer generated from current tables (missing required ",
+          "table or field); review before removing or updating."
+        )
+      )
+    } else {
+      r_app <- app_non_custom[card_id == cid][1L]
+      r_sug <- sug[card_id == cid][1L]
+      sig_app <- row_sig(r_app, 1L)
+      sig_sug <- row_sig(r_sug, 1L)
+
+      if (identical(sig_app, sig_sug)) {
+        out_rows[[length(out_rows) + 1L]] <- r_app
+        diff_rows[[length(diff_rows) + 1L]] <- data.table::data.table(
+          card_id = cid, section = as.character(r_app$section),
+          change_type = "retained", status = "ok",
+          detail = "Unchanged."
+        )
+      } else if (baseline_missing) {
+        out_rows[[length(out_rows) + 1L]] <- r_app
+        diff_rows[[length(diff_rows) + 1L]] <- data.table::data.table(
+          card_id = cid, section = as.character(r_app$section),
+          change_type = "conflict", status = "needs_review",
+          detail = paste0(
+            "Previous baseline missing; review difference between approved ",
+            "card and new suggestion."
+          )
+        )
+      } else {
+        r_prev <- if (in_prev) prev[card_id == cid][1L] else NULL
+        sig_prev <- if (!is.null(r_prev)) row_sig(r_prev, 1L) else ""
+        if (identical(sig_sug, sig_prev)) {
+          # Suggestion did not change since baseline -> retain approved edit.
+          out_rows[[length(out_rows) + 1L]] <- r_app
+          diff_rows[[length(diff_rows) + 1L]] <- data.table::data.table(
+            card_id = cid, section = as.character(r_app$section),
+            change_type = "retained", status = "ok",
+            detail = "Preserved confirmed study edit."
+          )
+        } else {
+          # Both approved edit and new suggestion diverged -> keep approved
+          # value in draft and flag conflict for explicit review.
+          out_rows[[length(out_rows) + 1L]] <- r_app
+          diff_rows[[length(diff_rows) + 1L]] <- data.table::data.table(
+            card_id = cid, section = as.character(r_app$section),
+            change_type = "conflict", status = "needs_review",
+            detail = paste0(
+              "Generated suggestion changed on a card with approved edits; ",
+              "review before replacing."
+            )
+          )
+        }
+      }
+    }
+  }
+
+  if (nrow(cust) > 0L) {
+    for (k in seq_len(nrow(cust))) {
+      r_c <- cust[k]
+      out_rows[[length(out_rows) + 1L]] <- r_c
+      diff_rows[[length(diff_rows) + 1L]] <- data.table::data.table(
+        card_id = as.character(r_c$card_id),
+        section = as.character(r_c$section),
+        change_type = "retained",
+        status = "ok",
+        detail = "Custom study card preserved."
+      )
+    }
+  }
+
+  rules_out <- if (length(out_rows) > 0L) {
+    data.table::rbindlist(out_rows, use.names = TRUE)
+  } else {
+    app[0L]
+  }
+  diff_dt <- if (length(diff_rows) > 0L) {
+    data.table::rbindlist(diff_rows, use.names = TRUE)
+  } else {
+    data.table::data.table(
+      card_id = character(), section = character(),
+      change_type = character(), status = character(), detail = character()
+    )
+  }
+
+  secs <- unique(as.character(diff_dt$section))
+  diff_by_section <- stats::setNames(
+    lapply(secs, function(s) diff_dt[section == s]),
+    secs
+  )
+
+  list(
+    rules = rules_out,
+    diff = diff_dt,
+    diff_by_section = diff_by_section,
+    requires_review = isTRUE(baseline_missing) ||
+      any(diff_dt$status == "needs_review"),
+    baseline_missing = baseline_missing
+  )
+}
+
+#' Save a regenerated rule draft atomically without risking active rules (AU23)
+#'
+#' Writes `draft_rules` to a temporary sibling file inside a POSIX lock
+#' directory and atomically renames it into `path`. If the write fails mid-way,
+#' any existing file at `path` remains byte-for-byte unchanged and the lock is
+#' released so a retry succeeds cleanly.
+#'
+#' @param draft_rules Data frame of regenerated rules.
+#' @param path Destination CSV file path (separate from active `rules.csv`).
+#' @param writer Optional writer function `function(df, tmp_path)` (defaults to
+#'   `utils::write.csv`; injectable for interrupted-save testing).
+#' @return Destination `path` invisibly.
+#' @export
+#'
+save_regenerated_rule_draft <- function(draft_rules, path, writer = NULL) {
+  if (!is.data.frame(draft_rules)) {
+    stop("draft_rules must be a data frame.", call. = FALSE)
+  }
+  parent <- dirname(path)
+  dir.create(parent, recursive = TRUE, showWarnings = FALSE)
+  lock_dir <- paste0(path, ".lock")
+  if (!dir.create(lock_dir, showWarnings = FALSE, mode = "0700")) {
+    stop(
+      "Another save is already writing '", basename(path),
+      "'. Wait and retry.",
+      call. = FALSE
+    )
+  }
+  on.exit(unlink(lock_dir, recursive = TRUE), add = TRUE)
+
+  tmp_file <- tempfile(".regen-rules-", tmpdir = parent, fileext = ".csv")
+  on.exit(unlink(tmp_file), add = TRUE)
+
+  write_fn <- if (is.function(writer)) {
+    writer
+  } else {
+    function(df, dest) {
+      utils::write.csv(df, dest, row.names = FALSE, fileEncoding = "UTF-8")
+    }
+  }
+  write_fn(draft_rules, tmp_file)
+  if (!file.exists(tmp_file) || file.info(tmp_file)$size <= 0) {
+    stop("Regenerated draft write produced no output.", call. = FALSE)
+  }
+  if (!file.rename(tmp_file, path)) {
+    stop("Could not move regenerated draft into place.", call. = FALSE)
+  }
+  invisible(path)
+}

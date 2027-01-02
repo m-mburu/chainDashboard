@@ -892,3 +892,52 @@ testthat::test_that("TM02 summarise_indicator_total distinguishes 0, NA, incompl
   testthat::expect_identical(with_tot$total, 7)
   testthat::expect_identical(with_tot$known_n, 2L)
 })
+
+testthat::test_that("AU20 suggest_cards_by_section groups cards and explains skips", {
+  # Coverage check: 200 children with cultures among 220 enrolled = 90.9%.
+  cov <- summarise_coverage_indicator(200, 220, 1L, "Cultures", "Enrolled")
+  testthat::expect_identical(cov$pct, 90.9)
+  testthat::expect_identical(cov$status, "complete")
+  testthat::expect_true(grepl("90.9%", cov$display, fixed = TRUE))
+
+  cov_zero <- summarise_coverage_indicator(0, 20)
+  testthat::expect_identical(cov_zero$pct, 0)
+  testthat::expect_identical(cov_zero$status, "complete")
+
+  cov_empty <- summarise_coverage_indicator(0, 0)
+  testthat::expect_identical(cov_empty$status, "empty")
+
+  cov_na <- summarise_coverage_indicator(NA_real_, 220)
+  testthat::expect_identical(cov_na$status, "unavailable")
+
+  # Trend table missing its date_enrol column -> skipped with clear date advice.
+  cat_no_date <- list(
+    enrolment_by_site_day = c("site_code", "enrolled_n")
+  )
+  res <- suggest_cards_by_section(
+    source_catalogue = cat_no_date,
+    study_id = "demo_au20"
+  )
+  testthat::expect_identical(
+    res$sections,
+    c("Home", "Clinical Reports", "Clinical Queries",
+      "Lab Queries", "Lab Reports", "Visualisations")
+  )
+  date_skips <- res$by_section$Home$skipped[
+    grepl("date_enrol", missing_inputs, fixed = TRUE)
+  ]
+  testthat::expect_true(nrow(date_skips) >= 1L)
+  testthat::expect_true(
+    all(grepl("Required date field 'date_enrol'", date_skips$explanation))
+  )
+
+  # Supplying date_enrol promotes Home enrolment cards to suggested.
+  cat_with_date <- list(
+    enrolment_by_site_day = c("site_code", "date_enrol", "enrolled_n")
+  )
+  res2 <- suggest_cards_by_section(
+    source_catalogue = cat_with_date,
+    study_id = "demo_au20"
+  )
+  testthat::expect_true(nrow(res2$by_section$Home$suggested) >= 1L)
+})

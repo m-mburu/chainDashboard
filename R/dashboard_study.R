@@ -10,7 +10,10 @@
 #' @return Updated `draft` in the same structure as the input.
 #' @noRd
 #'
-.append_validated_rule <- function(draft, card, prepared_dir = NULL) {
+.append_validated_rule <- function(draft,
+                                   card,
+                                   prepared_dir = NULL,
+                                   computed_fields = character(0)) {
   is_bundle <- is.list(draft) && !is.data.frame(draft) &&
     is.data.frame(draft$rules)
   rules_df <- if (is_bundle) {
@@ -72,17 +75,61 @@
         call. = FALSE
       )
     }
-    f_raw <- trimws(as.character(card$fields[[1L]]))
-    if (nzchar(f_raw)) {
-      parts <- trimws(strsplit(f_raw, "|", fixed = TRUE)[[1L]])
-      col_names <- trimws(sub("=.*$", "", parts[nzchar(parts)]))
-      missing_cols <- setdiff(col_names, avail)
-      if (length(missing_cols) > 0L) {
+
+    # headline_count filters on where's state_col/state_val and counts unique
+    # admissions; card$fields is the summary label rather than a source column.
+    if (identical(as.character(card$type[[1L]]), "headline_count")) {
+      where_raw <- trimws(as.character(card$where[[1L]]))
+      tokens <- if (nzchar(where_raw)) {
+        trimws(strsplit(where_raw, "|", fixed = TRUE)[[1L]])
+      } else {
+        character(0)
+      }
+      kv <- list()
+      for (tok in tokens) {
+        if (!grepl("=", tok, fixed = TRUE)) {
+          next
+        }
+        eq <- regexpr("=", tok, fixed = TRUE)[[1L]]
+        key <- trimws(substr(tok, 1L, eq - 1L))
+        val <- trimws(substr(tok, eq + 1L, nchar(tok)))
+        if (nzchar(key)) {
+          kv[[key]] <- val
+        }
+      }
+      state_col <- kv[["state_col"]]
+      state_val <- kv[["state_val"]]
+      if (is.null(state_col) || !nzchar(state_col) ||
+          is.null(state_val) || !nzchar(state_val)) {
         stop(
-          "Column(s) absent from dataset '", ds, "' for card '",
-          card$card_id[[1L]], "': ", paste(missing_cols, collapse = ", "), ".",
+          "headline_count card '", card$card_id[[1L]],
+          "' must declare state_col and state_val in where.",
           call. = FALSE
         )
+      }
+      if (!state_col %in% avail) {
+        stop(
+          "state_col '", state_col, "' for card '", card$card_id[[1L]],
+          "' is absent from dataset '", ds, "'.",
+          call. = FALSE
+        )
+      }
+    } else {
+      f_raw <- trimws(as.character(card$fields[[1L]]))
+      if (nzchar(f_raw)) {
+        parts <- trimws(strsplit(f_raw, "|", fixed = TRUE)[[1L]])
+        col_names <- trimws(sub("=.*$", "", parts[nzchar(parts)]))
+        allowed_computed <- trimws(as.character(computed_fields))
+        allowed_computed <- allowed_computed[nzchar(allowed_computed)]
+        missing_cols <- setdiff(col_names, c(avail, allowed_computed))
+        if (length(missing_cols) > 0L) {
+          stop(
+            "Column(s) absent from dataset '", ds, "' for card '",
+            card$card_id[[1L]], "': ", paste(missing_cols, collapse = ", "),
+            ".",
+            call. = FALSE
+          )
+        }
       }
     }
   }
@@ -118,7 +165,9 @@
 #' @param card_id Unique card identifier.
 #' @param card_title Display title for the headline indicator.
 #' @param dataset Prepared dataset name.
-#' @param field Numeric indicator column in `dataset`.
+#' @param field Numeric indicator column in `dataset` for `"total"` and
+#'   `"headline_sum"`, or the summary count label for `"headline_count"`
+#'   (which validates `state_col` and `state_val` in `where` against `dataset`).
 #' @param note Plain-language description of the indicator.
 #' @param section Sidebar section (default `"Home"`).
 #' @param view_id View identifier (default `"home_headlines"`).
@@ -177,6 +226,9 @@ add_headline_rule <- function(draft,
 #' @param view_title View title (defaults to `view_id`).
 #' @param date_field Optional date column for period filtering.
 #' @param where Optional filter/display settings.
+#' @param type Card type (default `"table"`).
+#' @param computed_fields Optional character vector of display fields computed
+#'   at runtime by the card renderer rather than stored in `dataset`.
 #' @param prepared_dir Optional path to `data/prepared/` for immediate checks.
 #' @return Updated `draft`.
 #' @export
@@ -192,6 +244,8 @@ add_table_rule <- function(draft,
                            view_title = view_id,
                            date_field = "",
                            where = "",
+                           type = "table",
+                           computed_fields = character(0),
                            prepared_dir = NULL) {
   card <- data.frame(
     section = as.character(section),
@@ -199,7 +253,7 @@ add_table_rule <- function(draft,
     view_title = as.character(view_title),
     card_id = as.character(card_id),
     card_title = as.character(card_title),
-    type = "table",
+    type = as.character(type),
     dataset = as.character(dataset),
     date_field = as.character(date_field),
     where = as.character(where),
@@ -207,7 +261,12 @@ add_table_rule <- function(draft,
     note = as.character(note),
     stringsAsFactors = FALSE
   )
-  .append_validated_rule(draft, card, prepared_dir = prepared_dir)
+  .append_validated_rule(
+    draft,
+    card,
+    prepared_dir = prepared_dir,
+    computed_fields = computed_fields
+  )
 }
 
 #' Add a validated query worklist rule to a draft catalogue (RG03)
@@ -397,6 +456,104 @@ chain_add_dashboard_card <- function(study_dir, section, view_id, card_id,
   invisible(updated)
 }
 
+#' Create a missing Shiny `settings.yml` file independently (AU12a)
+#'
+#' Writes and validates `settings.yml` inside an existing `chainShiny` study
+#' folder without touching existing `rules.csv` or `filters.csv`. Refuses to
+#' overwrite an existing `settings.yml` and uses an atomic POSIX lock + temp
+#' file rename so concurrent writers cannot corrupt the configuration.
+#'
+#' @param study_dir Existing `chainShiny` study directory.
+#' @param study_id Optional lower-case study identifier (defaults to
+#'   `basename(study_dir)`).
+#' @param title Display title for the study (defaults to `study_id`).
+#' @param start Dashboard start mode: `"tables"`, `"project"`, or `"release"`.
+#' @param dashboard Optional list of `dashboard` block settings merged over
+#'   the neutral defaults and validated via [validate_dashboard_settings()].
+#' @param rules_from Optional top-level `rules_from` setting (for example
+#'   `"csv"`).
+#' @return Normalised path to `settings.yml`, invisibly.
+#' @export
+#'
+chain_add_dashboard_settings <- function(study_dir,
+                                         study_id = basename(study_dir),
+                                         title = study_id,
+                                         start = "tables",
+                                         dashboard = NULL,
+                                         rules_from = NULL) {
+  if (!is.character(study_dir) || length(study_dir) != 1L ||
+      is.na(study_dir) || !dir.exists(study_dir)) {
+    stop("Supply one existing study_dir.", call. = FALSE)
+  }
+  if (!is.character(study_id) || length(study_id) != 1L ||
+      is.na(study_id) ||
+      !grepl("^[a-z][a-z0-9_-]*\\z", study_id, perl = TRUE) ||
+      study_id %in% c("shared", "www", "tests")) {
+    stop("Supply a lower-case study_id such as demo_2.", call. = FALSE)
+  }
+  if (!is.character(title) || length(title) != 1L || is.na(title) ||
+      !nzchar(trimws(title)) || grepl("[\\r\\n]", title, perl = TRUE)) {
+    stop("Supply one non-empty line for title.", call. = FALSE)
+  }
+
+  root <- normalizePath(study_dir, winslash = "/", mustWork = TRUE)
+  target <- file.path(root, "settings.yml")
+  if (file.exists(target)) {
+    stop(
+      "Existing settings.yml preserved at ", target,
+      ". Back up or remove it before recreating display settings.",
+      call. = FALSE
+    )
+  }
+
+  base_dash <- list(
+    all_sites_label = "All authorised sites",
+    population_table = NULL,
+    query_overview = NULL
+  )
+  merged_dash <- if (is.list(dashboard)) {
+    utils::modifyList(base_dash, dashboard, keep.null = TRUE)
+  } else {
+    base_dash
+  }
+  cfg <- list(
+    title = enc2utf8(title),
+    start = as.character(start)[[1L]],
+    dashboard = merged_dash
+  )
+  if (!is.null(rules_from) && nzchar(trimws(as.character(rules_from)))) {
+    cfg$rules_from <- trimws(as.character(rules_from)[[1L]])
+  }
+  validate_dashboard_settings(cfg, source = target)
+
+  lock_dir <- paste0(target, ".lock")
+  if (!dir.create(lock_dir, showWarnings = FALSE)) {
+    stop(
+      "Another process is writing ", target,
+      ". Wait for it to finish or remove stale lock ", lock_dir, " and retry.",
+      call. = FALSE
+    )
+  }
+  on.exit(unlink(lock_dir, recursive = TRUE), add = TRUE)
+
+  if (file.exists(target)) {
+    stop(
+      "Existing settings.yml preserved at ", target,
+      ". Back up or remove it before recreating display settings.",
+      call. = FALSE
+    )
+  }
+
+  tmp_file <- tempfile(pattern = ".tmp-", tmpdir = root)
+  on.exit(if (file.exists(tmp_file)) unlink(tmp_file), add = TRUE)
+  yaml::write_yaml(cfg, tmp_file)
+  if (!file.rename(tmp_file, target)) {
+    stop("Failed to place ", target, ". Retry after checking permissions.",
+         call. = FALSE)
+  }
+  invisible(normalizePath(target, winslash = "/", mustWork = TRUE))
+}
+
 #' Add a study folder to an existing ProposedShiny application
 #'
 #' Create a table dashboard and a synthetic teaching exercise. The shared
@@ -522,20 +679,16 @@ chain_initialize_dashboard <- function(app_dir,
   file.create(file.path(project, "data", "reports", ".gitkeep"))
 
   # Store the display title as data, including quotes and punctuation.
-  settings <- list(
-    title = enc2utf8(title),
-    start = "tables",
-    dashboard = list(
-      all_sites_label = "All authorised sites",
-      population_table = NULL,
-      query_overview = NULL
-    )
+  dash_settings <- list(
+    all_sites_label = "All authorised sites",
+    population_table = NULL,
+    query_overview = NULL
   )
   if (!is.null(resolved_dict)) {
     # Use one field selection for both the starter cards and their controls.
     fields <- .dashboard_dictionary_fields(resolved_dict$fields)
     dict_settings <- .build_dictionary_dashboard_settings(resolved_dict, fields)
-    settings$dashboard <- utils::modifyList(settings$dashboard, dict_settings)
+    dash_settings <- utils::modifyList(dash_settings, dict_settings)
     meta_obj <- list(
       metadata = resolved_dict$metadata,
       forms = resolved_dict$forms,
@@ -545,7 +698,13 @@ chain_initialize_dashboard <- function(app_dir,
     )
     saveRDS(meta_obj, file.path(project, "dictionary_meta.rds"))
   }
-  yaml::write_yaml(settings, file.path(project, "settings.yml"))
+  chain_add_dashboard_settings(
+    study_dir = project,
+    study_id = study_id,
+    title = enc2utf8(title),
+    start = "tables",
+    dashboard = dash_settings
+  )
   writeLines("/data/", file.path(project, ".gitignore"))
   writeLines(character(), file.path(project, "www", ".gitkeep"))
   prefix <- gsub("-", "_", chartr("a-z", "A-Z", study_id))
@@ -1027,6 +1186,386 @@ resolve_prepared_dashboard_tables <- function(prepared) {
   out
 }
 
+#' Build one searchable variable table for a study form (AU25)
+#'
+#' Combines eligible measurements, categories, multi-select checkboxes and
+#' dates on a single form into one searchable table, resolving each entry by
+#' `(source_id, form_name, field_id)`. Excludes declared PHI identifiers and
+#' unvalidated free text, keeps checkbox options together as one question, and
+#' flags ambiguous types where a field carries both numeric and choice rules.
+#'
+#' @param fields_dt Field dictionary `data.frame`, or a DF03a `codebook` list
+#'   containing `field_dictionary` and optional `choice_dictionary`.
+#' @param form_name Character scalar naming the target form.
+#' @param choices_dt Optional choice dictionary `data.frame`.
+#' @param extra_numeric_fields Optional character vector of fields treated as
+#'   numeric measurements in addition to codebook validation rules.
+#' @param checkbox_groups Optional named list of grouped checkbox definitions
+#'   (each with `form`, `fields`, and optional `label`).
+#' @param source_id Optional source identifier for multi-source codebooks.
+#' @return A `data.table` with columns `source_id`, `form_name`, `field_id`,
+#'   `selection_key`, `label`, `kind`, `ambiguous`, and `choice_label`.
+#' @export
+#'
+dashboard_form_variables <- function(fields_dt,
+                                     form_name,
+                                     choices_dt = NULL,
+                                     extra_numeric_fields = character(),
+                                     checkbox_groups = list(),
+                                     source_id = NULL) {
+  empty_dt <- function() {
+    data.table::data.table(
+      source_id = character(),
+      form_name = character(),
+      field_id = character(),
+      selection_key = character(),
+      label = character(),
+      kind = character(),
+      ambiguous = logical(),
+      choice_label = character()
+    )
+  }
+
+  if (is.list(fields_dt) && !is.data.frame(fields_dt) &&
+      "field_dictionary" %in% names(fields_dt)) {
+    if (is.null(choices_dt) && "choice_dictionary" %in% names(fields_dt)) {
+      choices_dt <- fields_dt$choice_dictionary
+    }
+    fields_dt <- fields_dt$field_dictionary
+  }
+
+  if (!is.data.frame(fields_dt) || !nrow(fields_dt) ||
+      length(form_name) != 1L || is.na(form_name) ||
+      !nzchar(trimws(as.character(form_name)))) {
+    return(empty_dt())
+  }
+
+  target_form <- as.character(form_name)[[1L]]
+  src_val <- if (!is.null(source_id) && length(source_id) == 1L &&
+                 !is.na(source_id) && nzchar(trimws(as.character(source_id)))) {
+    trimws(as.character(source_id))
+  } else {
+    ""
+  }
+
+  fdt <- data.table::as.data.table(fields_dt)
+  if (nzchar(src_val) && "source_id" %in% names(fdt)) {
+    fdt <- fdt[as.character(fdt$source_id) == src_val]
+  }
+  fdt <- fdt[as.character(fdt$form_name) == target_form]
+  if (!nrow(fdt)) {
+    return(empty_dt())
+  }
+
+  # Reuse existing helpers so identifier exclusion, unit formatting, and
+  # checkbox grouping match the established codebook explorers.
+  cat_vec <- codebook_variable_choices(
+    fdt, target_form, "categorical",
+    extra_numeric_fields = extra_numeric_fields,
+    source_id = if (nzchar(src_val)) src_val else NULL
+  )
+  num_vec <- codebook_variable_choices(
+    fdt, target_form, "numeric",
+    extra_numeric_fields = extra_numeric_fields,
+    source_id = if (nzchar(src_val)) src_val else NULL
+  )
+  cb_vec <- codebook_checkbox_choices(
+    fields_dt = fdt,
+    choices_dt = choices_dt,
+    form_name = target_form,
+    checkbox_groups = checkbox_groups,
+    source_id = if (nzchar(src_val)) src_val else NULL
+  )
+
+  # Identify date fields while excluding PHI identifiers.
+  date_fdt <- fdt
+  if ("identifier" %in% names(date_fdt)) {
+    is_phi <- tolower(trimws(as.character(date_fdt$identifier))) %in%
+      c("y", "yes", "true", "1")
+    date_fdt <- date_fdt[!is_phi]
+  }
+  is_date <- if ("canonical_type" %in% names(date_fdt)) {
+    tolower(trimws(as.character(date_fdt$canonical_type))) == "date"
+  } else if ("text_validation_type" %in% names(date_fdt)) {
+    date_fdt$field_type == "text" &
+      grepl(
+        "^(date|datetime)",
+        tolower(as.character(date_fdt$text_validation_type))
+      )
+  } else {
+    rep(FALSE, nrow(date_fdt))
+  }
+  date_sub <- date_fdt[is_date]
+  date_vec <- if (nrow(date_sub) > 0L) {
+    short_lbl <- ifelse(
+      nchar(date_sub$field_label) > 65L,
+      paste0(substr(date_sub$field_label, 1L, 62L), "..."),
+      date_sub$field_label
+    )
+    stats::setNames(
+      as.character(date_sub$variable_field_name),
+      paste0(short_lbl, " [", date_sub$variable_field_name, "]")
+    )
+  } else {
+    character()
+  }
+
+  # Flag fields classified as both categorical and numeric, or a categorical
+  # field listed in extra_numeric_fields. Keep categorical so coded numeric
+  # choices show their dictionary labels instead of continuous averages.
+  both_cat_num <- union(
+    intersect(unname(cat_vec), unname(num_vec)),
+    intersect(unname(cat_vec), as.character(extra_numeric_fields))
+  )
+  if (length(both_cat_num) > 0L) {
+    num_vec <- num_vec[!unname(num_vec) %in% both_cat_num]
+  }
+
+  make_rows <- function(vec, kind_name) {
+    if (!length(vec)) {
+      return(empty_dt())
+    }
+    fids <- unname(as.character(vec))
+    lbls <- names(vec)
+    data.table::data.table(
+      source_id = rep(src_val, length(fids)),
+      form_name = rep(target_form, length(fids)),
+      field_id = fids,
+      selection_key = paste(src_val, target_form, fids, sep = "|"),
+      label = lbls,
+      kind = rep(kind_name, length(fids)),
+      ambiguous = fids %in% both_cat_num,
+      choice_label = paste0(lbls, " - ", kind_name)
+    )
+  }
+
+  combined <- data.table::rbindlist(list(
+    make_rows(num_vec, "numeric"),
+    make_rows(cat_vec, "categorical"),
+    make_rows(cb_vec, "checkbox"),
+    make_rows(date_vec, "date")
+  ))
+  if (!nrow(combined)) {
+    return(empty_dt())
+  }
+
+  # Preserve codebook field order for individual fields, keeping grouped
+  # checkbox entries immediately after the form's fields.
+  order_pos <- match(combined$field_id, as.character(fdt$variable_field_name))
+  order_pos[is.na(order_pos)] <- nrow(fdt) + seq_len(sum(is.na(order_pos)))
+  combined <- combined[order(order_pos)]
+  combined[!duplicated(selection_key)]
+}
+
+#' Resolve one variable selection against a form's eligible choices (AU25)
+#'
+#' Resolves by exact `selection_key` (`source_id|form_name|field_id`), with a
+#' unique `field_id` fallback. Returns `NULL` when a field was removed or
+#' belongs to a different form or source so stale selections clear cleanly.
+#'
+#' @param variables_dt Output of [dashboard_form_variables()].
+#' @param selection_key Character scalar selection key or field identifier.
+#' @return A 1-row `data.table` matching the selected variable, or `NULL`.
+#' @export
+#'
+resolve_form_variable_selection <- function(variables_dt, selection_key) {
+  if (!is.data.frame(variables_dt) || !nrow(variables_dt) ||
+      is.null(selection_key) || length(selection_key) != 1L ||
+      is.na(selection_key) || !nzchar(trimws(as.character(selection_key)))) {
+    return(NULL)
+  }
+  key <- trimws(as.character(selection_key))
+  vdt <- data.table::as.data.table(variables_dt)
+  hit <- vdt[selection_key == key]
+  if (nrow(hit) == 1L) {
+    return(hit)
+  }
+  hit_id <- vdt[field_id == key]
+  if (nrow(hit_id) == 1L) {
+    return(hit_id)
+  }
+  NULL
+}
+
+#' Build Visualisations tabs from authorised study forms (AU24)
+#'
+#' Reads the matching DF03a codebook and prepared `field_evaluations` metadata
+#' to return one tab per authorised form that has at least one eligible
+#' variable. Preserves configured `form_labels` order, respects `default_form`
+#' when available, and distinguishes a valid empty selection from an
+#' unavailable source.
+#'
+#' @param release Release or prepared dataset list containing a `codebook` (or
+#'   `tables$field_dictionary`) and optional `tables$field_evaluations`.
+#' @param form_labels Optional named character vector mapping `form_name` to
+#'   approved display labels (also sets preferred tab order).
+#' @param default_form Optional preferred default `form_name`.
+#' @param extra_numeric_fields Optional extra numeric field names.
+#' @param checkbox_groups Optional named list of grouped checkbox definitions.
+#' @param authorised_forms Optional character vector restricting tabs to
+#'   authorised `form_name` values.
+#' @return A list with `source_status` (`"available"`, `"empty"`, or
+#'   `"unavailable"`) and `tabs` (a `data.table` with `source_id`, `form_name`,
+#'   `form_label`, `view_id`, `eligible_n`, and `is_default`).
+#' @export
+#'
+dashboard_form_tabs <- function(release,
+                                form_labels = NULL,
+                                default_form = NULL,
+                                extra_numeric_fields = character(),
+                                checkbox_groups = list(),
+                                authorised_forms = NULL) {
+  empty_tabs <- data.table::data.table(
+    source_id = character(),
+    form_name = character(),
+    form_label = character(),
+    view_id = character(),
+    eligible_n = integer(),
+    is_default = logical()
+  )
+
+  if (!is.list(release)) {
+    return(list(source_status = "unavailable", tabs = empty_tabs))
+  }
+
+  # Inspect field_evaluations availability separately from codebook metadata.
+  eval_dt <- if (is.list(release$tables)) {
+    release$tables$field_evaluations
+  } else {
+    NULL
+  }
+  is_unavail <- !is.data.frame(eval_dt) ||
+    ("status" %in% names(eval_dt) && nrow(eval_dt) == 1L &&
+       identical(as.character(eval_dt$status[[1L]]), "unavailable"))
+  source_status <- if (is_unavail) {
+    "unavailable"
+  } else if (nrow(eval_dt) == 0L) {
+    "empty"
+  } else {
+    "available"
+  }
+
+  # Extract field and choice dictionaries from DF03a codebook or release tables.
+  fields_dt <- if (is.list(release$codebook) &&
+                   is.data.frame(release$codebook$field_dictionary)) {
+    release$codebook$field_dictionary
+  } else if (is.list(release$tables) &&
+             is.data.frame(release$tables$field_dictionary)) {
+    release$tables$field_dictionary
+  } else {
+    NULL
+  }
+  choices_dt <- if (is.list(release$codebook) &&
+                    is.data.frame(release$codebook$choice_dictionary)) {
+    release$codebook$choice_dictionary
+  } else if (is.list(release$tables) &&
+             is.data.frame(release$tables$choice_dictionary)) {
+    release$tables$choice_dictionary
+  } else {
+    NULL
+  }
+  if (!is.data.frame(fields_dt) || !nrow(fields_dt) ||
+      identical(source_status, "unavailable")) {
+    return(list(source_status = "unavailable", tabs = empty_tabs))
+  }
+
+  fdt <- data.table::as.data.table(fields_dt)
+  has_src <- "source_id" %in% names(fdt)
+  pairs <- if (has_src) {
+    unique(fdt[, .(
+      source_id = as.character(source_id),
+      form_name = as.character(form_name)
+    )])
+  } else {
+    unique(fdt[, .(
+      source_id = "",
+      form_name = as.character(form_name)
+    )])
+  }
+  pairs <- pairs[!is.na(form_name) & nzchar(trimws(form_name))]
+
+  # Restrict to forms present in field_evaluations when populated.
+  if (identical(source_status, "available") &&
+      "form_name" %in% names(eval_dt)) {
+    present <- unique(as.character(eval_dt$form_name))
+    pairs <- pairs[form_name %in% present]
+  }
+
+  # Enforce form-level authorisation before exposing any tab.
+  if (!is.null(authorised_forms)) {
+    pairs <- pairs[form_name %in% as.character(authorised_forms)]
+  }
+  if (!nrow(pairs)) {
+    return(list(source_status = source_status, tabs = empty_tabs))
+  }
+
+  # Resolve display labels: approved settings overrides first, then fallback.
+  label_map <- if (is.character(form_labels) && length(form_labels) > 0L &&
+                   !is.null(names(form_labels))) {
+    form_labels
+  } else {
+    character()
+  }
+  pref_order <- names(label_map)
+  ord <- match(pairs$form_name, pref_order)
+  ord[is.na(ord)] <- length(pref_order) + seq_len(sum(is.na(ord)))
+  pairs <- pairs[order(ord)]
+
+  slugify <- function(x) {
+    gsub("[^a-z0-9]+", "_", tolower(trimws(x)))
+  }
+
+  rows <- vector("list", nrow(pairs))
+  for (i in seq_len(nrow(pairs))) {
+    sid <- pairs$source_id[[i]]
+    fnm <- pairs$form_name[[i]]
+    vars <- dashboard_form_variables(
+      fields_dt = fdt,
+      form_name = fnm,
+      choices_dt = choices_dt,
+      extra_numeric_fields = extra_numeric_fields,
+      checkbox_groups = checkbox_groups,
+      source_id = if (nzchar(sid)) sid else NULL
+    )
+    if (!nrow(vars)) {
+      next
+    }
+    lbl <- if (fnm %in% names(label_map)) {
+      unname(label_map[[fnm]])
+    } else {
+      tools::toTitleCase(gsub("_+", " ", fnm))
+    }
+    vid <- if (nzchar(sid)) {
+      paste0("form_vis_", slugify(sid), "_", slugify(fnm))
+    } else {
+      paste0("form_vis_", slugify(fnm))
+    }
+    rows[[i]] <- data.table::data.table(
+      source_id = sid,
+      form_name = fnm,
+      form_label = lbl,
+      view_id = vid,
+      eligible_n = nrow(vars),
+      is_default = FALSE
+    )
+  }
+
+  tabs <- data.table::rbindlist(Filter(Negate(is.null), rows))
+  if (!nrow(tabs)) {
+    return(list(source_status = source_status, tabs = empty_tabs))
+  }
+
+  def_idx <- if (!is.null(default_form) && length(default_form) == 1L &&
+                 default_form %in% tabs$form_name) {
+    which(tabs$form_name == default_form)[[1L]]
+  } else {
+    1L
+  }
+  tabs[def_idx, is_default := TRUE]
+
+  list(source_status = source_status, tabs = tabs)
+}
+
 #' Export an allow-listed standalone Shiny study folder ZIP (SZ04 / SZ05 / SZ08)
 #'
 #' Packages `<study_id>/` from a setup draft's `dashboard/` directory into a
@@ -1365,14 +1904,16 @@ validate_dashboard_settings <- function(config, source = "settings.yml") {
     "dated_custom_types", "site_only_custom_types"
   )
   allowed_dashboard <- c(
-    "additive", "all_sites_label", "card_review", "checkbox_groups",
-    "clinical_bounds", "default_disch_all", "default_form",
+    "additive", "all_sites_label", "authorised_forms", "card_review",
+    "checkbox_groups", "clinical_bounds", "default_disch_all", "default_form",
     "default_cat_var", "default_num_var", "adm_disch_forms",
-    "exclude_total_rules", "curve_excluded_sites", "trace_anchors",
+    "exclude_total_rules", "excluded_fields", "curve_excluded_sites",
+    "trace_anchors",
     "population", "extra_numeric_fields", "facet_by_site", "form_labels",
-    "isolate_register", "legacy_sql_card_review", "maternal_excluded_sites",
-    "neonatal_profile", "optional_fields", "population_table", "profile",
-    "query_overview", "query_targets", "sample_controls", "split_choices",
+    "form_specialist_cards", "isolate_register", "legacy_sql_card_review",
+    "maternal_excluded_sites", "neonatal_profile", "optional_fields",
+    "population_table", "profile", "query_overview", "query_targets",
+    "replace_legacy_explorers", "sample_controls", "split_choices",
     "unavailable_plots"
   )
 

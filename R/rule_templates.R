@@ -1763,3 +1763,228 @@ load_prepared_rule_tables <- function(prepared_dir) {
     rebuild_codebook_tables = FALSE
   )$tables
 }
+
+#' Calculate a coverage percentage with explicit numerator, denominator and status
+#'
+#' Computes `100 * numerator / denominator` rounded to `digits` decimal places,
+#' distinguishing zero numerator (`0.0%`), empty denominator (`No eligible
+#' records`), and unavailable inputs (`Unavailable`).
+#'
+#' @param numerator Numeric scalar count of covered records (or `NA`).
+#' @param denominator Numeric scalar count of eligible records (or `NA`).
+#' @param digits Integer decimal places (default `1L`).
+#' @param numerator_label Plain-language label for the numerator.
+#' @param denominator_label Plain-language label for the denominator.
+#' @return Named list with `numerator`, `denominator`, `pct`, `status`,
+#'   `display`, `numerator_label`, and `denominator_label`.
+#' @export
+#'
+summarise_coverage_indicator <- function(numerator,
+                                         denominator,
+                                         digits = 1L,
+                                         numerator_label = "Covered",
+                                         denominator_label = "Eligible") {
+  num <- suppressWarnings(as.numeric(numerator[[1L]]))
+  den <- suppressWarnings(as.numeric(denominator[[1L]]))
+  if (is.na(num) || is.na(den)) {
+    return(list(
+      numerator = num, denominator = den, pct = NA_real_,
+      status = "unavailable", display = "Unavailable (missing source)",
+      numerator_label = numerator_label, denominator_label = denominator_label
+    ))
+  }
+  if (den <= 0) {
+    return(list(
+      numerator = num, denominator = den, pct = NA_real_,
+      status = "empty", display = "No eligible records (0/0)",
+      numerator_label = numerator_label, denominator_label = denominator_label
+    ))
+  }
+  pct <- round(100 * num / den, digits)
+  fmt <- paste0("%.", as.integer(digits), "f%% (%s/%s)")
+  list(
+    numerator = num, denominator = den, pct = pct,
+    status = "complete",
+    display = sprintf(fmt, pct, format(num, big.mark = ","),
+                      format(den, big.mark = ",")),
+    numerator_label = numerator_label, denominator_label = denominator_label
+  )
+}
+
+#' Suggest dashboard cards grouped by section and explain skipped cards (AU20)
+#'
+#' Inspects prepared table schemas (from `prepared_dir` or `source_catalogue`),
+#' runs [suggest_study_rules()], and groups suggested and skipped cards into
+#' the six standard dashboard sections (`Home`, `Clinical Reports`,
+#' `Clinical Queries`, `Lab Queries`, `Lab Reports`, `Visualisations`).
+#' Every skipped card names the missing table or required column (for example
+#' a missing date column on a trend card) and states how to supply it in
+#' notebook 02.
+#'
+#' @param prepared_dir Optional directory with prepared `.rda` files or a
+#'   release. Ignored when `source_catalogue` is supplied explicitly.
+#' @param source_catalogue Optional named list of data frames or column-name
+#'   character vectors.
+#' @param dictionary Optional standardised dictionary list.
+#' @param study_id Study identifier (default `"draft"`).
+#' @param version Draft revision string (default `"1"`).
+#' @param templates Card templates from [study_rule_templates()].
+#' @return Named list with `sections` (ordered character vector of six section
+#'   names), `suggested` (`data.table`), `skipped` (`data.table`),
+#'   `by_section` (named list of per-section `suggested` and `skipped` tables),
+#'   and `draft` (`chain_rule_draft`).
+#' @export
+#'
+suggest_cards_by_section <- function(prepared_dir = NULL,
+                                     source_catalogue = NULL,
+                                     dictionary = NULL,
+                                     study_id = "draft",
+                                     version = "1",
+                                     templates = study_rule_templates()) {
+  if (is.null(source_catalogue)) {
+    if (!is.null(prepared_dir) && nzchar(prepared_dir) &&
+        dir.exists(prepared_dir)) {
+      source_catalogue <- .inspect_prepared_schemas(prepared_dir)
+    } else {
+      source_catalogue <- list()
+    }
+  }
+
+  draft <- suggest_study_rules(
+    dictionary = dictionary,
+    source_catalogue = source_catalogue,
+    templates = templates,
+    study_id = study_id,
+    version = version
+  )
+  tpl <- data.table::as.data.table(templates)
+  rep_dt <- data.table::as.data.table(draft$reports)
+
+  standard_sections <- c(
+    "Home", "Clinical Reports", "Clinical Queries",
+    "Lab Queries", "Lab Reports", "Visualisations"
+  )
+
+  # Explain why a card was skipped: distinguish an absent table from a missing
+  # date field or required column so the manager knows what to add in step 02.
+  explain_skip <- function(card_row, avail_cols) {
+    ds <- as.character(card_row$dataset)
+    if (is.null(avail_cols)) {
+      return(paste0(
+        "Table '", ds, "' is not in the prepared set. Prepare '", ds,
+        "' in scripts/02_prepare_data.Rmd and re-run Suggest dashboard cards."
+      ))
+    }
+    cols <- if (is.data.frame(avail_cols)) names(avail_cols) else avail_cols
+    dfld <- trimws(as.character(card_row$date_field))
+    req <- unique(c(template_inputs(card_row), dfld))
+    req <- req[!is.na(req) & nzchar(req)]
+    miss <- setdiff(req, cols)
+    if (nzchar(dfld) && dfld %in% miss) {
+      return(paste0(
+        "Required date field '", dfld, "' is missing from table '", ds,
+        "'. Add '", dfld, "' (Date) in scripts/02_prepare_data.Rmd so the ",
+        "trend or date filter can run."
+      ))
+    }
+    if (length(miss) > 0L) {
+      return(paste0(
+        "Required column(s) missing from '", ds, "': ",
+        paste(miss, collapse = ", "),
+        ". Add these columns in scripts/02_prepare_data.Rmd."
+      ))
+    }
+    "Skipped because required inputs are unavailable."
+  }
+
+  sugg_rows <- list()
+  skip_rows <- list()
+  for (i in seq_len(nrow(tpl))) {
+    row <- tpl[i]
+    cid <- as.character(row$card_id)
+    lbl <- if ("card_title" %in% names(row)) {
+      as.character(row$card_title)
+    } else if ("title" %in% names(row)) {
+      as.character(row$title)
+    } else {
+      cid
+    }
+    vw <- if ("view_id" %in% names(row)) {
+      as.character(row$view_id)
+    } else {
+      ""
+    }
+    sec <- sub("\\|.*$", "", as.character(row$section))
+    if (!sec %in% standard_sections) sec <- "Clinical Reports"
+    avail <- source_catalogue[[as.character(row$dataset)]]
+    cols <- if (is.data.frame(avail)) names(avail) else avail
+    dfld <- trimws(as.character(row$date_field))
+    req <- unique(c(template_inputs(row), dfld))
+    req <- req[!is.na(req) & nzchar(req)]
+    miss <- if (is.null(cols)) as.character(row$dataset) else setdiff(req, cols)
+
+    if (length(miss) == 0L) {
+      sugg_rows[[length(sugg_rows) + 1L]] <- data.table::data.table(
+        card_id = cid,
+        section = sec,
+        view = vw,
+        title = lbl,
+        type = as.character(row$type),
+        dataset = as.character(row$dataset),
+        date_field = as.character(row$date_field),
+        filters = as.character(row$where),
+        status = "suggested"
+      )
+    } else {
+      skip_rows[[length(skip_rows) + 1L]] <- data.table::data.table(
+        card_id = cid,
+        section = sec,
+        view = vw,
+        title = lbl,
+        type = as.character(row$type),
+        dataset = as.character(row$dataset),
+        missing_inputs = paste(miss, collapse = ", "),
+        explanation = explain_skip(row, avail),
+        status = "skipped"
+      )
+    }
+  }
+
+  suggested <- if (length(sugg_rows) > 0L) {
+    data.table::rbindlist(sugg_rows, use.names = TRUE)
+  } else {
+    data.table::data.table(
+      card_id = character(), section = character(), view = character(),
+      title = character(), type = character(), dataset = character(),
+      date_field = character(), filters = character(), status = character()
+    )
+  }
+  skipped <- if (length(skip_rows) > 0L) {
+    data.table::rbindlist(skip_rows, use.names = TRUE)
+  } else {
+    data.table::data.table(
+      card_id = character(), section = character(), view = character(),
+      title = character(), type = character(), dataset = character(),
+      missing_inputs = character(), explanation = character(),
+      status = character()
+    )
+  }
+
+  by_section <- stats::setNames(
+    lapply(standard_sections, function(sec) {
+      list(
+        suggested = suggested[section == sec],
+        skipped = skipped[section == sec]
+      )
+    }),
+    standard_sections
+  )
+
+  list(
+    sections = standard_sections,
+    suggested = suggested,
+    skipped = skipped,
+    by_section = by_section,
+    draft = draft
+  )
+}

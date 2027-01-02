@@ -1,0 +1,45 @@
+url: https://m-mburu.github.io/chainDashboard/
+
+template:
+  bootstrap: 5
+
+reference:
+  - title: "Tier 1: Everyday study dashboard and rule functions"
+    desc: >
+      Core functions used by data managers and study leads to initialise a
+      study dashboard, manage settings.yml and rules.csv, review rules in
+      Excel, and validate catalogues before release.
+    contents:
+      - chain_initialize_dashboard
+      - chain_add_dashboard_settings
+      - chain_add_dashboard_card
+      - chain_validate_dashboard
+      - validate_dashboard_settings
+      - read_study_rules_csv
+      - write_study_rules_csv
+      - add_headline_rule
+      - add_table_rule
+      - add_worklist_rule
+      - suggest_study_rules
+      - suggest_cards_by_section
+      - write_rule_workbook
+      - read_rule_workbook
+      - write_section_rule_workbook
+      - read_section_rule_workbook
+      - refresh_rule_draft
+      - regenerate_study_rule_draft
+      - save_regenerated_rule_draft
+      - compare_rule_catalogues
+      - preview_study_rules
+      - compile_dashboard
+      - dashboard_form_tabs
+      - dashboard_form_variables
+      - build_report
+      - render_report_pdf
+
+  - title: "Tier 2: Shiny runtime, legacy MySQL and integration helpers"
+    desc: >
+      Internal evaluation, codebook plotting, layout verification, legacy
+      MySQL compatibility and Setup Wizard export helpers used by chainShiny.
+    contents:
+      - matches(".*")
